@@ -1,9 +1,7 @@
 /**
  * ==============================================================================
- * SNAPRINT GWISATA - BUKU KAS HARIAN TUNAI & FORMULIR KAS KECIL (SOP-FIN-01)
- * Application Controller & Financial Engine
- * Bersih Tanpa Data Dummy (Clean Production State)
- * Pemasukan Ringkas: Tunai, QRIS, Transfer (Tidak Perlu Detail)
+ * SNAPRINT MULTI-CABANG - BUKU KAS HARIAN TUNAI & FORMULIR KAS KECIL (SOP-FIN-01)
+ * Application Controller, Multi-Branch, 1 Super Admin, Multi-User RBAC & Ledger
  * ==============================================================================
  */
 
@@ -17,6 +15,13 @@ function getSystemTodayString() {
 
 // Global Application State
 const AppState = {
+  currentUser: null, // { id, username, fullName, role, branchId, branchCode, branchName }
+  authToken: null,
+  users: [],
+  branches: [ ...DEFAULT_BRANCHES_SEED ],
+  activeBranchId: DEFAULT_BRANCH_ID, // branch id or 'all' (Super Admin only)
+  allBranchesSummary: [],
+
   selectedDate: getSystemTodayString(),
   periodMode: 'day', // 'day' or 'range'
   rangeStartDate: getSystemTodayString(),
@@ -39,14 +44,16 @@ const AppState = {
     type: 'all', // 'all', 'income', 'expense'
     channel: 'all', // 'all', 'Tunai', 'QRIS', 'Transfer'
     cashOnly: false,
-    verified: 'all' // 'all', 'yes', 'no'
+    verified: 'all'
   },
 
   editingTransactionId: null
 };
 
+let bgSyncTimer = null;
+
 // ==============================================================================
-// INITIALIZATION & DUAL-STORAGE ENGINE (SQL MARIADB + LOCALSTORAGE FALLBACK)
+// ROLE & BRANCH CONTEXT HELPERS
 // ==============================================================================
 
 const API_CONFIG = {
@@ -58,11 +65,77 @@ const API_CONFIG = {
   dbEngine: 'LocalStorage'
 };
 
+function isSuperAdmin() {
+  return Boolean(AppState.currentUser && AppState.currentUser.role === 'super_admin');
+}
+
+function isSupervisor() {
+  return Boolean(AppState.currentUser && AppState.currentUser.role === 'supervisor');
+}
+
+function isOwner() {
+  return Boolean(AppState.currentUser && AppState.currentUser.role === 'owner');
+}
+
+function isManager() {
+  return isSuperAdmin() || isSupervisor() || isOwner();
+}
+
+function isAllBranchesMode() {
+  return isSuperAdmin() && AppState.activeBranchId === 'all';
+}
+
+function requireSpecificBranch(actionLabel = 'melakukan aksi ini') {
+  if (isAllBranchesMode()) {
+    showToast(`Mode Semua Cabang hanya untuk pantauan. Pilih cabang tertentu untuk ${actionLabel}.`, 'warning');
+    return false;
+  }
+  return true;
+}
+
+function getActiveBranchObj() {
+  if (AppState.activeBranchId === 'all') return null;
+  return AppState.branches.find(b => b.id === AppState.activeBranchId) || AppState.branches[0] || null;
+}
+
+function getBranchLabelById(branchId) {
+  if (!branchId) return 'Pusat';
+  const br = AppState.branches.find(b => b.id === branchId);
+  return br ? `${br.code} • ${br.name}` : branchId;
+}
+
+async function apiFetch(endpoint, options = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {})
+  };
+  if (AppState.authToken) {
+    headers['Authorization'] = `Bearer ${AppState.authToken}`;
+  }
+
+  const resp = await fetch(`${API_CONFIG.baseUrl}${endpoint}`, {
+    ...options,
+    headers
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && endpoint !== '/auth/login') {
+    clearAuthSession();
+    showLoginModal('Sesi Anda telah berakhir. Silakan login kembali.');
+  }
+  return { ok: resp.ok, status: resp.status, data };
+}
+
+// ==============================================================================
+// SQL CONNECTION & SYNC ENGINE
+// ==============================================================================
+
 async function checkSqlStatus(showNotification = false) {
   const badgeEl = document.getElementById('sqlStatusBadge');
   const dotEl = document.getElementById('sqlStatusDot');
   const textEl = document.getElementById('sqlStatusText');
   const settingsBadgeEl = document.getElementById('settingsSqlBadge');
+  const loginBadgeEl = document.getElementById('loginSqlBadge');
 
   try {
     const controller = new AbortController();
@@ -84,9 +157,13 @@ async function checkSqlStatus(showNotification = false) {
         settingsBadgeEl.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
         settingsBadgeEl.textContent = '🟢 Terhubung';
       }
+      if (loginBadgeEl) {
+        loginBadgeEl.className = 'text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+        loginBadgeEl.textContent = '🟢 MariaDB Online';
+      }
 
       if (showNotification) {
-        showToast(`Database SQL terhubung (${data.database})! Total: ${data.totalTransactions} transaksi`, 'success');
+        showToast(`Database SQL terhubung (${data.database})! Cabang aktif: ${data.activeBranches || 1} • Transaksi: ${data.totalTransactions}`, 'success');
       }
       return true;
     } else {
@@ -105,6 +182,10 @@ async function checkSqlStatus(showNotification = false) {
       settingsBadgeEl.className = 'text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800';
       settingsBadgeEl.textContent = '🟡 Offline';
     }
+    if (loginBadgeEl) {
+      loginBadgeEl.className = 'text-[10px] font-bold px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40';
+      loginBadgeEl.textContent = '🟡 Mode Offline';
+    }
 
     if (showNotification) {
       showToast('Server SQL offline. Aplikasi menggunakan penyimpanan lokal (LocalStorage).', 'warning');
@@ -113,46 +194,148 @@ async function checkSqlStatus(showNotification = false) {
   }
 }
 
-async function loadDataFromSql() {
-  if (!API_CONFIG.isOnline) return false;
+async function loadDenominationsFromSql(dateStr) {
+  if (!API_CONFIG.isOnline || !AppState.authToken) return;
   try {
-    const resp = await fetch(`${API_CONFIG.baseUrl}/transactions`);
-    if (resp.ok) {
-      const resData = await resp.json();
-      if (resData && Array.isArray(resData.data)) {
-        AppState.transactions = resData.data;
-        saveTransactionsToStorage(); // simpan ke local cache
-        renderAll();
-        return true;
+    const brParam = encodeURIComponent(AppState.activeBranchId || DEFAULT_BRANCH_ID);
+    const res = await apiFetch(`/denominations/${encodeURIComponent(dateStr)}?branchId=${brParam}`);
+    if (res.ok && res.data && res.data.data) {
+      AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA, ...res.data.data };
+    } else {
+      AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA };
+    }
+    localStorage.setItem(STORAGE_KEYS.DENOMINATIONS, JSON.stringify(AppState.denominations));
+  } catch (e) {
+    console.warn('Gagal memuat denominasi dari SQL:', e);
+  }
+}
+
+async function loadDataFromSql() {
+  if (!API_CONFIG.isOnline || !AppState.authToken) return false;
+  try {
+    const brRes = await apiFetch('/branches');
+    if (brRes.ok && Array.isArray(brRes.data.data)) {
+      AppState.branches = brRes.data.data;
+      saveLocalBranchesStore(AppState.branches);
+
+      if (isSuperAdmin()) {
+        const validIds = new Set(AppState.branches.map(b => b.id));
+        if (AppState.activeBranchId !== 'all' && !validIds.has(AppState.activeBranchId)) {
+          const firstActive = AppState.branches.find(b => b.isActive) || AppState.branches[0];
+          AppState.activeBranchId = firstActive ? firstActive.id : 'all';
+        }
+      } else if (AppState.currentUser && AppState.currentUser.branchId) {
+        AppState.activeBranchId = AppState.currentUser.branchId;
       }
     }
+
+    const brParam = encodeURIComponent(AppState.activeBranchId || DEFAULT_BRANCH_ID);
+    const reqs = [
+      apiFetch(`/transactions?branchId=${brParam}`),
+      apiFetch(`/settings?branchId=${brParam}`),
+      apiFetch(`/users?branchId=${brParam}`)
+    ];
+
+    if (isAllBranchesMode()) {
+      const periodQuery = AppState.periodMode === 'day'
+        ? `date=${encodeURIComponent(AppState.selectedDate)}`
+        : `start=${encodeURIComponent(AppState.rangeStartDate)}&end=${encodeURIComponent(AppState.rangeEndDate)}`;
+      reqs.push(apiFetch(`/branches/summary?${periodQuery}`));
+    }
+
+    const [txRes, setRes, usrRes, sumRes] = await Promise.all(reqs);
+
+    if (txRes.ok && Array.isArray(txRes.data.data)) {
+      AppState.transactions = txRes.data.data;
+      saveTransactionsToStorage();
+    }
+
+    if (setRes.ok && setRes.data && setRes.data.data && setRes.data.data.shopProfile) {
+      AppState.shopProfile = { ...DEFAULT_SHOP_PROFILE, ...setRes.data.data.shopProfile };
+      AppState.supervisor = AppState.shopProfile.supervisorName || 'Supervisor';
+      AppState.shift = AppState.shopProfile.shiftName || 'Shift 1 / Pagi - Sore';
+      AppState.modalAwal = Number(AppState.shopProfile.defaultModalAwal) || 0;
+      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(AppState.shopProfile));
+    }
+
+    if (usrRes.ok && Array.isArray(usrRes.data.data)) {
+      AppState.users = usrRes.data.data;
+      populatePembuatLaporanDropdowns();
+    }
+
+    if (sumRes && sumRes.ok && Array.isArray(sumRes.data.data)) {
+      AppState.allBranchesSummary = sumRes.data.data;
+    } else {
+      AppState.allBranchesSummary = [];
+    }
+
+    await loadDenominationsFromSql(AppState.selectedDate);
+    populateBranchDropdowns();
+    renderAll();
+    return true;
   } catch (e) {
-    console.warn('Gagal memuat transaksi dari SQL:', e);
+    console.warn('Gagal memuat data dari SQL:', e);
   }
   return false;
 }
 
+async function refreshFromSql(showNotif = false) {
+  if (!AppState.currentUser) return;
+  const online = await checkSqlStatus(false);
+  if (online) {
+    const ok = await loadDataFromSql();
+    if (ok && showNotif) {
+      showToast('Data terbaru berhasil dimuat dari MariaDB.', 'success');
+    }
+  } else if (showNotif) {
+    showToast('Server SQL offline, menampilkan data lokal.', 'warning');
+  }
+}
+
+function startBackgroundSync() {
+  stopBackgroundSync();
+  bgSyncTimer = setInterval(() => {
+    if (!API_CONFIG.isOnline || !AppState.currentUser || !AppState.authToken) return;
+    const openModalExists = document.querySelector('.modal-overlay:not(.hidden)') !== null;
+    const loginOpen = !document.getElementById('authLoginModal').classList.contains('hidden');
+    if (openModalExists || loginOpen) return;
+    loadDataFromSql();
+  }, 15000);
+}
+
+function stopBackgroundSync() {
+  if (bgSyncTimer) {
+    clearInterval(bgSyncTimer);
+    bgSyncTimer = null;
+  }
+}
+
 async function syncLocalToSql() {
+  if (!isManager()) {
+    showToast('Hanya Supervisor / Super Admin yang dapat menyinkronkan database.', 'warning');
+    return;
+  }
+  if (!requireSpecificBranch('sinkronisasi data lokal')) return;
+
   showToast('Memulai sinkronisasi data ke MariaDB...', 'info');
   try {
-    const resp = await fetch(`${API_CONFIG.baseUrl}/sync-from-local`, {
+    const res = await apiFetch('/sync-from-local', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        branchId: AppState.activeBranchId,
         transactions: AppState.transactions,
         settings: AppState.shopProfile,
-        denominations: AppState.denominations
+        denominations: AppState.denominations,
+        denominationDate: AppState.selectedDate
       })
     });
 
-    if (resp.ok) {
-      const data = await resp.json();
-      showToast(data.message || 'Sinkronisasi ke MariaDB berhasil!', 'success');
+    if (res.ok) {
+      showToast(res.data.message || 'Sinkronisasi ke MariaDB berhasil!', 'success');
       await checkSqlStatus();
       await loadDataFromSql();
     } else {
-      const errData = await resp.json().catch(() => ({}));
-      showToast('Gagal sinkronisasi: ' + (errData.message || 'Error server'), 'error');
+      showToast('Gagal sinkronisasi: ' + (res.data.message || 'Error server'), 'error');
     }
   } catch (err) {
     showToast('Gagal menghubungi server SQL: ' + err.message, 'error');
@@ -162,11 +345,9 @@ async function syncLocalToSql() {
 async function initApp() {
   loadDataFromStorage();
   
-  // Set default date input values
   const dateInput = document.getElementById('filterDateInput');
-  if (dateInput) {
-    dateInput.value = AppState.selectedDate;
-  }
+  if (dateInput) dateInput.value = AppState.selectedDate;
+
   const rangeStart = document.getElementById('rangeStartDateInput');
   const rangeEnd = document.getElementById('rangeEndDateInput');
   if (rangeStart && rangeEnd) {
@@ -174,39 +355,123 @@ async function initApp() {
     rangeEnd.value = AppState.rangeEndDate;
   }
 
-  // Prepopulate dropdowns
   populateCategoryDropdowns();
   populatePembuatLaporanDropdowns();
-  
-  // Render full dashboard
+  populateBranchDropdowns();
   renderAll();
 
-  // Attach keyboard listener
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && AppState.currentUser) {
       closeAllModals();
     }
   });
 
-  // Cek koneksi ke MariaDB SQL Server & sinkronkan data
-  const isSqlReady = await checkSqlStatus(false);
-  if (isSqlReady) {
-    await loadDataFromSql();
-  }
+  await checkSqlStatus(false);
+  await restoreAuthSession();
 
-  console.log('✅ SNAPRINT GWISATA - Sistem Kasir Bersih Siap Digunakan!');
+  console.log('✅ SNAPRINT MULTI-CABANG - Sistem Kasir & 1 Super Admin Siap Digunakan!');
+}
+
+function loadLocalBranchesStore() {
+  let branches = null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.BRANCHES);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) branches = parsed;
+    }
+  } catch (e) {}
+  if (!branches) {
+    branches = [ ...DEFAULT_BRANCHES_SEED ];
+    localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branches));
+  }
+  // Pastikan cabang TBN01 (SNAPRINT MANGUNJAYA) tersedia sekali saat migrasi lokal
+  if (!localStorage.getItem('snaprint_seed_tbn01_branch_v1')) {
+    const hasTbn = branches.some(b =>
+      String(b.code || '').toUpperCase() === 'TBN01' ||
+      String(b.name || '').toLowerCase().includes('mangunjaya')
+    );
+    if (!hasTbn) {
+      branches.push({ ...DEFAULT_BRANCHES_SEED[1] });
+      localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branches));
+    }
+    localStorage.setItem('snaprint_seed_tbn01_branch_v1', '1');
+  }
+  return branches;
+}
+
+function saveLocalBranchesStore(branchesList) {
+  localStorage.setItem(STORAGE_KEYS.BRANCHES, JSON.stringify(branchesList));
+}
+
+function loadLocalUsersStore() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.USERS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        let migrated = false;
+        // Pastikan akun super_admin tunggal selalu tersedia di seed lokal
+        if (!parsed.some(u => u.role === 'super_admin')) {
+          parsed.unshift({ ...DEFAULT_USERS_SEED[0] });
+          migrated = true;
+        }
+        // Pastikan user cabang lama yang belum memiliki branchId diarahkan ke cabang default
+        const branches = loadLocalBranchesStore();
+        const fallbackBranchId = (branches[0] && branches[0].id) ? branches[0].id : DEFAULT_BRANCH_ID;
+        parsed.forEach(u => {
+          if (u.role !== 'super_admin' && !u.branchId) {
+            u.branchId = fallbackBranchId;
+            migrated = true;
+          }
+        });
+        // Seed satu kali akun Owner Cabang untuk Snaprint Mangunjaya (TBN01)
+        if (!localStorage.getItem('snaprint_seed_tbn01_owner_v1')) {
+          const tbnBranch = branches.find(b =>
+            String(b.code || '').toUpperCase() === 'TBN01' ||
+            String(b.name || '').toLowerCase().includes('mangunjaya')
+          );
+          if (tbnBranch && !parsed.some(u => u.branchId === tbnBranch.id && u.role === 'owner')) {
+            const ownerSeed = DEFAULT_USERS_SEED.find(u => u.role === 'owner');
+            if (ownerSeed && !parsed.some(u => u.username.toLowerCase() === ownerSeed.username)) {
+              parsed.push({ ...ownerSeed, branchId: tbnBranch.id });
+              migrated = true;
+            }
+          }
+          localStorage.setItem('snaprint_seed_tbn01_owner_v1', '1');
+        }
+        if (migrated) {
+          localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(parsed));
+        }
+        return parsed;
+      }
+    }
+  } catch (e) {}
+  localStorage.setItem('snaprint_seed_tbn01_branch_v1', '1');
+  localStorage.setItem('snaprint_seed_tbn01_owner_v1', '1');
+  localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(DEFAULT_USERS_SEED));
+  return [ ...DEFAULT_USERS_SEED ];
+}
+
+function saveLocalUsersStore(usersList) {
+  localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(usersList));
 }
 
 function loadDataFromStorage() {
   try {
-    // Purge old dummy storage keys to ensure clean start
     ['snaprint_transactions_v2026', 'snaprint_transactions_live_clean', 'snaprint_cash_denominations_v2026'].forEach(k => {
       try { localStorage.removeItem(k); } catch (e) {}
     });
 
+    AppState.branches = loadLocalBranchesStore();
+    AppState.users = loadLocalUsersStore();
+
     const storedTx = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
     if (storedTx) {
-      AppState.transactions = JSON.parse(storedTx);
+      AppState.transactions = JSON.parse(storedTx).map(t => ({
+        ...t,
+        branchId: t.branchId || DEFAULT_BRANCH_ID
+      }));
     } else {
       AppState.transactions = [];
       saveTransactionsToStorage();
@@ -216,19 +481,9 @@ function loadDataFromStorage() {
     if (storedSettings) {
       const parsedSettings = JSON.parse(storedSettings);
       AppState.shopProfile = { ...AppState.shopProfile, ...parsedSettings };
-      if (parsedSettings.defaultModalAwal !== undefined) {
-        AppState.modalAwal = Number(parsedSettings.defaultModalAwal);
-      }
-      if (parsedSettings.supervisorName) {
-        AppState.supervisor = parsedSettings.supervisorName;
-      }
-      if (parsedSettings.cashierName) {
-        if (parsedSettings.cashierName === 'Ahmad Faisal') {
-          AppState.cashier = 'Aninditha Aisya Puteri';
-        } else {
-          AppState.cashier = parsedSettings.cashierName;
-        }
-      }
+      if (parsedSettings.defaultModalAwal !== undefined) AppState.modalAwal = Number(parsedSettings.defaultModalAwal);
+      if (parsedSettings.supervisorName) AppState.supervisor = parsedSettings.supervisorName;
+      if (parsedSettings.cashierName) AppState.cashier = parsedSettings.cashierName;
     }
 
     const storedDenom = localStorage.getItem(STORAGE_KEYS.DENOMINATIONS);
@@ -256,23 +511,25 @@ function saveTransactionsToStorage() {
 
 function saveSettingsToStorage() {
   localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(AppState.shopProfile));
-  if (API_CONFIG.isOnline) {
-    fetch(`${API_CONFIG.baseUrl}/settings`, {
+  if (API_CONFIG.isOnline && isManager() && !isAllBranchesMode()) {
+    apiFetch('/settings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ shopProfile: AppState.shopProfile })
+      body: JSON.stringify({
+        branchId: AppState.activeBranchId,
+        shopProfile: AppState.shopProfile
+      })
     }).catch(e => console.warn('Gagal simpan settings ke SQL:', e));
   }
 }
 
 function saveDenominationsToStorage() {
   localStorage.setItem(STORAGE_KEYS.DENOMINATIONS, JSON.stringify(AppState.denominations));
-  if (API_CONFIG.isOnline) {
+  if (API_CONFIG.isOnline && AppState.authToken && !isAllBranchesMode()) {
     const summary = calculateCashSummary();
-    fetch(`${API_CONFIG.baseUrl}/denominations`, {
+    apiFetch('/denominations', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        branchId: AppState.activeBranchId,
         date: AppState.selectedDate,
         counts: AppState.denominations,
         total: summary.totalFisikUangLaci
@@ -289,47 +546,1156 @@ function saveCategoriesToStorage() {
 }
 
 // ==============================================================================
-// LEDGER CALCULATION ENGINE (HERO: SALDO TUNAI HARI INI & TOTAL PEMASUKAN HARI INI)
+// MULTI-CABANG SWITCHER & SUPER ADMIN OVERVIEW
 // ==============================================================================
 
-/**
- * Filter transactions based on active period and filter options
- */
+function populateBranchDropdowns() {
+  const headerSwitcher = document.getElementById('headerBranchSwitcher');
+  if (headerSwitcher) {
+    const options = [
+      `<option value="all">🌐 Semua Cabang (Rekap Gabungan)</option>`,
+      ...AppState.branches.map(b => {
+        const tag = b.isActive === false ? ' (Nonaktif)' : '';
+        return `<option value="${escapeHtml(b.id)}">${escapeHtml(b.code)} • ${escapeHtml(b.name)}${tag}</option>`;
+      })
+    ];
+    headerSwitcher.innerHTML = options.join('');
+    headerSwitcher.value = AppState.activeBranchId;
+  }
+
+  const branchBadgeText = document.getElementById('headerBranchBadgeText');
+  if (branchBadgeText) {
+    if (isAllBranchesMode()) {
+      branchBadgeText.textContent = 'SEMUA CABANG';
+    } else {
+      const br = getActiveBranchObj();
+      branchBadgeText.textContent = br ? `${br.code} • ${br.name}` : AppState.shopProfile.name;
+    }
+  }
+
+  const umBranchSelect = document.getElementById('umBranchSelect');
+  if (umBranchSelect) {
+    umBranchSelect.innerHTML = AppState.branches.map(b =>
+      `<option value="${escapeHtml(b.id)}">${escapeHtml(b.code)} • ${escapeHtml(b.name)}</option>`
+    ).join('');
+    if (!isAllBranchesMode() && AppState.activeBranchId) {
+      umBranchSelect.value = AppState.activeBranchId;
+    }
+  }
+}
+
+async function handleBranchSwitch(nextBranchId) {
+  if (!isSuperAdmin()) return;
+  AppState.activeBranchId = nextBranchId || DEFAULT_BRANCH_ID;
+  try {
+    localStorage.setItem('snaprint_active_branch_v1', AppState.activeBranchId);
+  } catch (e) {}
+
+  if (API_CONFIG.isOnline) {
+    await loadDataFromSql();
+  } else {
+    syncOfflineProfileFromBranch();
+    populateBranchDropdowns();
+    renderAll();
+  }
+
+  const label = nextBranchId === 'all' ? 'Semua Cabang (Rekap Gabungan)' : getBranchLabelById(nextBranchId);
+  showToast(`Tampilan beralih ke: ${label}`, 'info');
+}
+
+function syncOfflineProfileFromBranch() {
+  if (isAllBranchesMode()) {
+    AppState.shopProfile = {
+      ...DEFAULT_SHOP_PROFILE,
+      id: 'all',
+      code: 'ALL',
+      name: 'SEMUA CABANG (REKAP PUSAT)',
+      address: 'Konsolidasi Multi-Cabang Snaprint',
+      supervisorName: getActiveOperatorName()
+    };
+    AppState.supervisor = AppState.shopProfile.supervisorName;
+    AppState.modalAwal = 0;
+    return;
+  }
+  const br = getActiveBranchObj();
+  if (br) {
+    AppState.shopProfile = { ...AppState.shopProfile, ...br };
+    AppState.supervisor = br.supervisorName || 'Supervisor';
+    AppState.shift = br.shiftName || 'Shift 1 / Pagi - Sore';
+    AppState.modalAwal = Number(br.defaultModalAwal) || 0;
+  }
+}
+
+function computeLocalBranchesSummary() {
+  return AppState.branches.map(b => {
+    const bTx = AppState.transactions.filter(tx => {
+      if ((tx.branchId || DEFAULT_BRANCH_ID) !== b.id) return false;
+      if (AppState.periodMode === 'day') return tx.date === AppState.selectedDate;
+      return tx.date >= AppState.rangeStartDate && tx.date <= AppState.rangeEndDate;
+    });
+
+    const modalTxs = bTx.filter(t => t.isModal && t.isCash);
+    const modalAwal = modalTxs.length > 0
+      ? modalTxs.reduce((s, t) => s + Number(t.amountIn || 0), 0)
+      : Number(b.defaultModalAwal || 0);
+
+    let tunai = 0, qris = 0, transfer = 0, kasKecil = 0, unverifiedCount = 0;
+    bTx.forEach(t => {
+      if (!t.verified) unverifiedCount++;
+      if (t.type === 'income' && !t.isModal) {
+        const ch = getTransactionChannel(t);
+        const val = Number(t.amountIn || 0);
+        if (ch === 'QRIS') qris += val;
+        else if (ch === 'Transfer') transfer += val;
+        else tunai += val;
+      } else if (t.type === 'expense' && t.isCash) {
+        kasKecil += Number(t.amountOut || 0);
+      }
+    });
+
+    const totalOmset = tunai + qris + transfer;
+    const saldoLaci = modalAwal + tunai - kasKecil;
+    return {
+      branchId: b.id,
+      code: b.code,
+      name: b.name,
+      isActive: b.isActive !== false,
+      modalAwal,
+      tunai,
+      qris,
+      transfer,
+      totalOmset,
+      kasKecil,
+      saldoLaci,
+      fisikLaci: 0,
+      selisih: -saldoLaci,
+      txCount: bTx.length,
+      unverifiedCount
+    };
+  });
+}
+
+function renderAllBranchesOverview() {
+  const banner = document.getElementById('allBranchesBanner');
+  const section = document.getElementById('allBranchesOverviewSection');
+  const tbody = document.getElementById('allBranchesSummaryBody');
+  const badge = document.getElementById('allBranchesCountBadge');
+
+  if (!isAllBranchesMode()) {
+    if (banner) banner.classList.add('hidden');
+    if (section) section.classList.add('hidden');
+    return;
+  }
+
+  if (banner) banner.classList.remove('hidden');
+  if (section) section.classList.remove('hidden');
+
+  const rows = (API_CONFIG.isOnline && AppState.allBranchesSummary.length > 0)
+    ? AppState.allBranchesSummary
+    : computeLocalBranchesSummary();
+
+  if (badge) badge.textContent = `${rows.length} Cabang`;
+  if (!tbody) return;
+
+  tbody.innerHTML = rows.map(r => `
+    <tr class="hover:bg-slate-50 transition">
+      <td class="py-3 px-3">
+        <div class="flex items-center space-x-2">
+          <span class="px-2 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-black">${escapeHtml(r.code)}</span>
+          <div>
+            <div class="font-bold text-slate-900 text-xs">${escapeHtml(r.name)}</div>
+            <div class="text-[10px] text-slate-400">${r.txCount} mutasi ${r.isActive ? '' : '• Nonaktif'}</div>
+          </div>
+        </div>
+      </td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs text-slate-700">${formatRupiah(r.modalAwal)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-emerald-700">${formatRupiah(r.tunai)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-violet-700">${formatRupiah(r.qris)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-blue-700">${formatRupiah(r.transfer)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-black text-slate-900">${formatRupiah(r.totalOmset)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-rose-600">${formatRupiah(r.kasKecil)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-black text-emerald-800 bg-slate-50">${formatRupiah(r.saldoLaci)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs text-slate-700">${formatRupiah(r.fisikLaci)}</td>
+      <td class="py-3 px-3 text-center">
+        ${r.unverifiedCount > 0
+          ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">${r.unverifiedCount} Pending</span>`
+          : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">✓ Lengkap</span>`}
+      </td>
+      <td class="py-3 px-3 text-center">
+        <button onclick="handleBranchSwitch('${escapeHtml(r.branchId)}')" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition">
+          Buka
+        </button>
+      </td>
+    </tr>
+  `).join('');
+}
+
+// ==============================================================================
+// MULTI-USER AUTHENTICATION & ROLE-BASED ACCESS CONTROL (RBAC)
+// ==============================================================================
+
+async function restoreAuthSession() {
+  let savedSession = null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SESSION);
+    if (raw) savedSession = JSON.parse(raw);
+  } catch (e) {}
+
+  if (API_CONFIG.isOnline) {
+    if (savedSession && savedSession.token && savedSession.mode === 'sql') {
+      AppState.authToken = savedSession.token;
+      try {
+        const res = await apiFetch('/auth/me');
+        if (res.ok && res.data && res.data.user) {
+          applyAuthenticatedUser(res.data.user, savedSession.token, 'sql');
+          await loadDataFromSql();
+          startBackgroundSync();
+          return;
+        }
+      } catch (e) {}
+    }
+    clearAuthSession();
+    showLoginModal();
+    return;
+  }
+
+  // Mode Offline (LocalStorage)
+  if (savedSession && savedSession.user && savedSession.mode === 'offline') {
+    const localUsers = loadLocalUsersStore();
+    const matched = localUsers.find(u => u.id === savedSession.user.id && u.isActive !== false);
+    if (matched) {
+      applyAuthenticatedUser({
+        id: matched.id,
+        username: matched.username,
+        fullName: matched.fullName,
+        role: matched.role,
+        branchId: matched.branchId || null,
+        branchCode: matched.branchCode || null,
+        branchName: matched.branchName || null
+      }, 'offline-token', 'offline');
+      syncOfflineProfileFromBranch();
+      populateBranchDropdowns();
+      renderAll();
+      return;
+    }
+  }
+
+  clearAuthSession();
+  showLoginModal();
+}
+
+function applyAuthenticatedUser(user, token, mode) {
+  AppState.currentUser = user;
+  AppState.authToken = token;
+  AppState.cashier = user.fullName;
+
+  if (user.role === 'super_admin') {
+    let savedBranch = null;
+    try { savedBranch = localStorage.getItem('snaprint_active_branch_v1'); } catch (e) {}
+    if (savedBranch && (savedBranch === 'all' || AppState.branches.some(b => b.id === savedBranch))) {
+      AppState.activeBranchId = savedBranch;
+    } else {
+      const firstActive = AppState.branches.find(b => b.isActive !== false) || AppState.branches[0];
+      if (!AppState.activeBranchId || (AppState.activeBranchId !== 'all' && !AppState.branches.some(b => b.id === AppState.activeBranchId))) {
+        AppState.activeBranchId = firstActive ? firstActive.id : DEFAULT_BRANCH_ID;
+      }
+    }
+  } else {
+    AppState.activeBranchId = user.branchId || DEFAULT_BRANCH_ID;
+  }
+
+  localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify({ token, user, mode }));
+
+  hideLoginModal();
+  applyRolePermissions();
+  populateBranchDropdowns();
+  renderHeaderMetadata();
+}
+
+function clearAuthSession() {
+  AppState.currentUser = null;
+  AppState.authToken = null;
+  AppState.allBranchesSummary = [];
+  stopBackgroundSync();
+  localStorage.removeItem(STORAGE_KEYS.SESSION);
+  applyRolePermissions();
+  renderHeaderMetadata();
+}
+
+function showLoginModal(errorMsg = '') {
+  const modal = document.getElementById('authLoginModal');
+  if (!modal) return;
+  const errEl = document.getElementById('loginErrorMsg');
+  if (errEl) {
+    if (errorMsg) {
+      errEl.textContent = errorMsg;
+      errEl.classList.remove('hidden');
+    } else {
+      errEl.classList.add('hidden');
+    }
+  }
+  const passEl = document.getElementById('loginPasswordInput');
+  if (passEl) passEl.value = '';
+  modal.classList.remove('hidden');
+  document.body.classList.add('overflow-hidden');
+  setTimeout(() => {
+    const userEl = document.getElementById('loginUsernameInput');
+    if (userEl) userEl.focus();
+  }, 50);
+}
+
+function hideLoginModal() {
+  const modal = document.getElementById('authLoginModal');
+  if (modal) modal.classList.add('hidden');
+  document.body.classList.remove('overflow-hidden');
+}
+
+function togglePasswordField(inputId, btn) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const isPass = input.type === 'password';
+  input.type = isPass ? 'text' : 'password';
+  if (btn) {
+    btn.innerHTML = isPass ? '<i class="fa-regular fa-eye-slash"></i>' : '<i class="fa-regular fa-eye"></i>';
+  }
+}
+
+async function handleLoginSubmit(event) {
+  event.preventDefault();
+  const username = document.getElementById('loginUsernameInput').value.trim().toLowerCase();
+  const password = document.getElementById('loginPasswordInput').value;
+  const errEl = document.getElementById('loginErrorMsg');
+  const submitBtn = document.getElementById('loginSubmitBtn');
+
+  errEl.classList.add('hidden');
+  submitBtn.disabled = true;
+
+  try {
+    const isSqlOnline = await checkSqlStatus(false);
+
+    if (isSqlOnline) {
+      const res = await fetch(`${API_CONFIG.baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password })
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || !data.success) {
+        errEl.textContent = data.message || 'Login gagal. Periksa username & password.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      applyAuthenticatedUser(data.user, data.token, 'sql');
+      await loadDataFromSql();
+      startBackgroundSync();
+      const roleLabel = data.user.role === 'super_admin'
+        ? 'Super Admin'
+        : data.user.role === 'owner'
+          ? 'Owner Cabang'
+          : data.user.role === 'supervisor'
+            ? 'Supervisor'
+            : 'Kasir';
+      showToast(`Selamat datang, ${data.user.fullName} (${roleLabel})!`, 'success');
+    } else {
+      const users = loadLocalUsersStore();
+      const matched = users.find(u => u.username.toLowerCase() === username);
+      const expectedHash = hashLocalCredential(username, password);
+
+      if (!matched || matched.passwordHash !== expectedHash) {
+        errEl.textContent = 'Username atau password salah (Mode Offline).';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      if (matched.isActive === false) {
+        errEl.textContent = 'Akun ini sedang dinonaktifkan.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      const br = matched.branchId ? AppState.branches.find(b => b.id === matched.branchId) : null;
+      if (matched.role !== 'super_admin' && br && br.isActive === false) {
+        errEl.textContent = 'Cabang untuk akun ini sedang dinonaktifkan.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+
+      const safeUser = {
+        id: matched.id,
+        username: matched.username,
+        fullName: matched.fullName,
+        role: matched.role,
+        branchId: matched.branchId || null,
+        branchCode: br ? br.code : null,
+        branchName: br ? br.name : null
+      };
+      applyAuthenticatedUser(safeUser, 'offline-token', 'offline');
+      syncOfflineProfileFromBranch();
+      populateBranchDropdowns();
+      renderAll();
+      showToast(`Login Offline berhasil: ${safeUser.fullName}`, 'success');
+    }
+  } catch (err) {
+    errEl.textContent = 'Terjadi kesalahan saat login: ' + err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    submitBtn.disabled = false;
+  }
+}
+
+async function handleLogout() {
+  if (API_CONFIG.isOnline && AppState.authToken) {
+    apiFetch('/auth/logout', { method: 'POST' }).catch(() => {});
+  }
+  closeAllModals();
+  clearAuthSession();
+  showLoginModal();
+  showToast('Anda telah keluar dari sesi.', 'info');
+}
+
+function applyRolePermissions() {
+  const sa = isSuperAdmin();
+  const mgr = isManager();
+
+  document.querySelectorAll('[data-super-admin-only="true"]').forEach(el => {
+    if (sa) el.classList.remove('hidden');
+    else el.classList.add('hidden');
+  });
+
+  document.querySelectorAll('[data-manager-only="true"]').forEach(el => {
+    if (mgr) el.classList.remove('hidden');
+    else el.classList.add('hidden');
+  });
+
+  const staticBranchBadge = document.getElementById('headerBranchBadge');
+  if (staticBranchBadge) {
+    if (sa) staticBranchBadge.classList.add('hidden');
+    else staticBranchBadge.classList.remove('hidden');
+  }
+
+  const btnSopDirect = document.getElementById('btnSopDirectApprove');
+  if (btnSopDirect) {
+    if (mgr) btnSopDirect.classList.remove('hidden');
+    else btnSopDirect.classList.add('hidden');
+  }
+}
+
+// Change Password
+function openChangePasswordModal() {
+  if (!AppState.currentUser) return;
+  document.getElementById('cpCurrentPassword').value = '';
+  document.getElementById('cpNewPassword').value = '';
+  document.getElementById('cpConfirmPassword').value = '';
+  document.getElementById('cpNewPin').value = '';
+
+  const pinGroup = document.getElementById('cpPinGroup');
+  if (pinGroup) {
+    if (isManager()) pinGroup.classList.remove('hidden');
+    else pinGroup.classList.add('hidden');
+  }
+  openModal('changePasswordModal');
+}
+
+async function handleChangePasswordSubmit(event) {
+  event.preventDefault();
+  const currentPassword = document.getElementById('cpCurrentPassword').value;
+  const newPassword = document.getElementById('cpNewPassword').value;
+  const confirmPassword = document.getElementById('cpConfirmPassword').value;
+  const newPin = document.getElementById('cpNewPin').value.trim();
+
+  if (newPassword !== confirmPassword) {
+    showToast('Konfirmasi password baru tidak sama!', 'warning');
+    return;
+  }
+  if (newPassword.length < 4) {
+    showToast('Password baru minimal 4 karakter.', 'warning');
+    return;
+  }
+
+  if (API_CONFIG.isOnline) {
+    const payload = { currentPassword, newPassword };
+    if (isManager() && newPin) payload.newPin = newPin;
+    const res = await apiFetch('/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      showToast(res.data.message || 'Gagal mengganti password.', 'error');
+      return;
+    }
+    closeModal('changePasswordModal');
+    showToast('Password berhasil diperbarui di MariaDB!', 'success');
+  } else {
+    const users = loadLocalUsersStore();
+    const idx = users.findIndex(u => u.id === AppState.currentUser.id);
+    if (idx === -1 || users[idx].passwordHash !== hashLocalCredential(users[idx].username, currentPassword)) {
+      showToast('Password saat ini tidak cocok.', 'error');
+      return;
+    }
+    users[idx].passwordHash = hashLocalCredential(users[idx].username, newPassword);
+    if (isManager() && newPin) users[idx].pinCode = newPin;
+    saveLocalUsersStore(users);
+    AppState.users = users;
+    closeModal('changePasswordModal');
+    showToast('Password berhasil diperbarui (Offline)!', 'success');
+  }
+}
+
+// ==============================================================================
+// BRANCH MANAGEMENT (SUPER ADMIN ONLY)
+// ==============================================================================
+
+async function openBranchManagementModal() {
+  if (!isSuperAdmin()) {
+    showToast('Akses ditolak: manajemen cabang khusus Super Admin.', 'warning');
+    return;
+  }
+  resetBranchManagementForm();
+  if (API_CONFIG.isOnline) {
+    const res = await apiFetch('/branches');
+    if (res.ok && Array.isArray(res.data.data)) {
+      AppState.branches = res.data.data;
+    }
+  } else {
+    AppState.branches = loadLocalBranchesStore();
+  }
+  renderBranchesTable();
+  openModal('branchManagementModal');
+}
+
+function resetBranchManagementForm() {
+  document.getElementById('bmEditBranchId').value = '';
+  const codeEl = document.getElementById('bmCode');
+  codeEl.value = '';
+  codeEl.disabled = false;
+  document.getElementById('bmName').value = '';
+  document.getElementById('bmAddress').value = '';
+  document.getElementById('bmPhone').value = '';
+  document.getElementById('bmSupervisorName').value = 'Supervisor Cabang';
+  document.getElementById('bmDefaultModalAwal').value = 0;
+  document.getElementById('bmPettyCashLimit').value = 250000;
+  document.getElementById('bmSupervisorPin').value = '2209';
+  document.getElementById('bmFormTitle').textContent = 'Tambah Cabang Baru';
+  document.getElementById('bmSubmitBtn').textContent = '+ Simpan Cabang';
+  document.getElementById('bmCancelEditBtn').classList.add('hidden');
+  const formCard = document.getElementById('bmFormCard');
+  if (formCard) formCard.className = 'p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 transition-colors';
+}
+
+function renderBranchesTable() {
+  const tbody = document.getElementById('bmBranchesTableBody');
+  if (!tbody) return;
+
+  tbody.innerHTML = AppState.branches.map(b => {
+    const active = b.isActive !== false;
+    const statusBadge = active
+      ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Aktif</span>'
+      : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">Nonaktif</span>';
+
+    return `
+      <tr class="hover:bg-slate-50">
+        <td class="py-2.5 px-3 font-mono font-black text-slate-900">${escapeHtml(b.code)}</td>
+        <td class="py-2.5 px-3">
+          <div class="font-bold text-slate-900">${escapeHtml(b.name)}</div>
+          <div class="text-[10px] text-slate-400">${escapeHtml(b.address || '-')} ${b.phone ? '• ' + escapeHtml(b.phone) : ''}</div>
+        </td>
+        <td class="py-2.5 px-3 text-slate-700 font-semibold">${escapeHtml(b.supervisorName || '-')}</td>
+        <td class="py-2.5 px-3 text-center">${statusBadge}</td>
+        <td class="py-2.5 px-3 text-center whitespace-nowrap">
+          <div class="flex items-center justify-center space-x-1">
+            <button type="button" onclick="closeModal('branchManagementModal'); handleBranchSwitch('${b.id}')" title="Buka Cabang Ini" class="px-2 py-1 text-[10px] font-bold bg-slate-900 text-white rounded hover:bg-slate-700">
+              Buka
+            </button>
+            <button type="button" onclick="editBranchRow('${b.id}')" title="Edit Cabang" class="p-1.5 text-blue-600 bg-blue-50/70 hover:bg-blue-100 rounded transition">
+              <i class="fa-regular fa-pen-to-square"></i>
+            </button>
+            <button type="button" onclick="toggleBranchActive('${b.id}')" title="${active ? 'Nonaktifkan' : 'Aktifkan'}" class="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded">
+              <i class="fa-solid ${active ? 'fa-toggle-on text-emerald-600' : 'fa-toggle-off text-slate-400'}"></i>
+            </button>
+            <button type="button" onclick="deleteBranchRow('${b.id}')" title="Hapus Cabang" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded">
+              <i class="fa-regular fa-trash-can"></i>
+            </button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function editBranchRow(branchId) {
+  const b = AppState.branches.find(br => br.id === branchId);
+  if (!b) return;
+  document.getElementById('bmEditBranchId').value = b.id;
+  document.getElementById('bmCode').value = b.code;
+  document.getElementById('bmName').value = b.name;
+  document.getElementById('bmAddress').value = b.address || '';
+  document.getElementById('bmPhone').value = b.phone || '';
+  document.getElementById('bmSupervisorName').value = b.supervisorName || '';
+  document.getElementById('bmDefaultModalAwal').value = Number(b.defaultModalAwal) || 0;
+  document.getElementById('bmPettyCashLimit').value = Number(b.pettyCashLimit) || 250000;
+  document.getElementById('bmSupervisorPin').value = b.supervisorPin || '2209';
+  document.getElementById('bmFormTitle').textContent = `Edit Cabang: ${b.name}`;
+  document.getElementById('bmSubmitBtn').textContent = 'Simpan Perubahan';
+  document.getElementById('bmCancelEditBtn').classList.remove('hidden');
+
+  const formCard = document.getElementById('bmFormCard');
+  if (formCard) formCard.className = 'p-4 rounded-2xl bg-amber-50/70 border-2 border-amber-400 space-y-3 transition-colors';
+  const scrollBody = document.getElementById('bmScrollBody');
+  if (scrollBody) scrollBody.scrollTo({ top: 0, behavior: 'smooth' });
+  setTimeout(() => {
+    const nameEl = document.getElementById('bmName');
+    if (nameEl) nameEl.focus();
+  }, 150);
+  showToast(`Mode Edit Cabang: ${b.name}`, 'info');
+}
+
+async function handleSaveBranchForm(event) {
+  event.preventDefault();
+  if (!isSuperAdmin()) return;
+
+  const editId = document.getElementById('bmEditBranchId').value;
+  const code = document.getElementById('bmCode').value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  const name = document.getElementById('bmName').value.trim();
+  const address = document.getElementById('bmAddress').value.trim();
+  const phone = document.getElementById('bmPhone').value.trim();
+  const supervisorName = document.getElementById('bmSupervisorName').value.trim() || 'Supervisor Cabang';
+  const defaultModalAwal = Number(document.getElementById('bmDefaultModalAwal').value) || 0;
+  const pettyCashLimit = Number(document.getElementById('bmPettyCashLimit').value) || 250000;
+  const supervisorPin = document.getElementById('bmSupervisorPin').value.trim() || '2209';
+
+  if (!code || !name) {
+    showToast('Kode cabang dan nama cabang wajib diisi.', 'warning');
+    return;
+  }
+
+  const payload = { code, name, address, phone, supervisorName, defaultModalAwal, pettyCashLimit, supervisorPin };
+
+  if (API_CONFIG.isOnline) {
+    const res = editId
+      ? await apiFetch(`/branches/${encodeURIComponent(editId)}`, { method: 'PUT', body: JSON.stringify(payload) })
+      : await apiFetch('/branches', { method: 'POST', body: JSON.stringify(payload) });
+
+    if (!res.ok) {
+      showToast(res.data.message || 'Gagal menyimpan cabang.', 'error');
+      return;
+    }
+    showToast(res.data.message, 'success');
+    await loadDataFromSql();
+  } else {
+    const branches = loadLocalBranchesStore();
+    if (editId) {
+      const idx = branches.findIndex(b => b.id === editId);
+      if (idx === -1) return;
+      if (branches.some(b => b.id !== editId && b.code.toUpperCase() === code)) {
+        showToast(`Kode cabang "${code}" sudah digunakan.`, 'error');
+        return;
+      }
+      branches[idx] = { ...branches[idx], ...payload };
+      showToast(`Cabang ${name} diperbarui (Offline).`, 'success');
+    } else {
+      if (branches.some(b => b.code.toUpperCase() === code)) {
+        showToast(`Kode cabang "${code}" sudah digunakan.`, 'error');
+        return;
+      }
+      branches.push({
+        id: `br-${code.toLowerCase()}-${Date.now().toString().slice(-4)}`,
+        tagline: 'DIGITAL PRINTING, OFFSET & ADVERTISING',
+        shiftName: 'Shift 1 / Pagi - Sore',
+        isActive: true,
+        ...payload
+      });
+      showToast(`Cabang ${name} ditambahkan (Offline).`, 'success');
+    }
+    saveLocalBranchesStore(branches);
+    AppState.branches = branches;
+    populateBranchDropdowns();
+    renderAll();
+  }
+
+  resetBranchManagementForm();
+  renderBranchesTable();
+}
+
+async function toggleBranchActive(branchId) {
+  if (!isSuperAdmin()) return;
+  const b = AppState.branches.find(br => br.id === branchId);
+  if (!b) return;
+  const nextActive = !(b.isActive !== false);
+
+  if (API_CONFIG.isOnline) {
+    const res = await apiFetch(`/branches/${encodeURIComponent(branchId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ isActive: nextActive })
+    });
+    if (!res.ok) {
+      showToast(res.data.message || 'Gagal mengubah status cabang.', 'error');
+      return;
+    }
+    await loadDataFromSql();
+  } else {
+    const branches = loadLocalBranchesStore();
+    if (!nextActive && branches.filter(x => x.id !== branchId && x.isActive !== false).length === 0) {
+      showToast('Tidak dapat menonaktifkan cabang aktif terakhir.', 'error');
+      return;
+    }
+    const idx = branches.findIndex(x => x.id === branchId);
+    if (idx !== -1) branches[idx].isActive = nextActive;
+    saveLocalBranchesStore(branches);
+    AppState.branches = branches;
+    populateBranchDropdowns();
+  }
+
+  renderBranchesTable();
+  showToast(`Cabang ${b.name} diubah menjadi ${nextActive ? 'Aktif' : 'Nonaktif'}.`, 'info');
+}
+
+async function deleteBranchRow(branchId) {
+  if (!isSuperAdmin()) return;
+  const b = AppState.branches.find(br => br.id === branchId);
+  if (!b) return;
+  if (!confirm(`Yakin ingin menghapus cabang "${b.name}" (${b.code})?`)) return;
+
+  if (API_CONFIG.isOnline) {
+    const res = await apiFetch(`/branches/${encodeURIComponent(branchId)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      showToast(res.data.message || 'Gagal menghapus cabang.', 'error');
+      return;
+    }
+    if (AppState.activeBranchId === branchId) AppState.activeBranchId = 'all';
+    await loadDataFromSql();
+  } else {
+    const branches = loadLocalBranchesStore();
+    if (branches.length <= 1) {
+      showToast('Tidak dapat menghapus satu-satunya cabang.', 'error');
+      return;
+    }
+    const hasTx = AppState.transactions.some(t => t.branchId === branchId);
+    const hasUsr = AppState.users.some(u => u.branchId === branchId);
+    if (hasTx || hasUsr) {
+      showToast('Cabang masih memiliki transaksi atau user. Silakan nonaktifkan saja.', 'error');
+      return;
+    }
+    const filtered = branches.filter(x => x.id !== branchId);
+    saveLocalBranchesStore(filtered);
+    AppState.branches = filtered;
+    if (AppState.activeBranchId === branchId) AppState.activeBranchId = filtered[0].id;
+    populateBranchDropdowns();
+  }
+
+  renderBranchesTable();
+  showToast(`Cabang ${b.name} telah dihapus.`, 'info');
+}
+
+// ==============================================================================
+// USER MANAGEMENT (1 SUPER ADMIN + SUPERVISOR PER CABANG)
+// ==============================================================================
+
+async function openUserManagementModal() {
+  if (!isManager()) {
+    showToast('Akses ditolak: manajemen user khusus Super Admin / Supervisor.', 'warning');
+    return;
+  }
+  resetUserManagementForm();
+
+  if (API_CONFIG.isOnline) {
+    const brParam = isSuperAdmin() ? 'all' : encodeURIComponent(AppState.activeBranchId);
+    const res = await apiFetch(`/users?branchId=${brParam}`);
+    if (res.ok && Array.isArray(res.data.data)) {
+      AppState.users = res.data.data;
+    }
+  } else {
+    AppState.users = loadLocalUsersStore();
+  }
+
+  const subtitle = document.getElementById('umSubtitle');
+  if (subtitle) {
+    subtitle.textContent = isSuperAdmin()
+      ? 'Super Admin dapat mengelola Owner Cabang, Supervisor & Kasir di seluruh cabang (hanya ada 1 Super Admin).'
+      : `Owner / Supervisor hanya dapat mengelola Kasir di cabang ${getBranchLabelById(AppState.currentUser.branchId)}.`;
+  }
+
+  populateBranchDropdowns();
+  renderUsersTable();
+  openModal('userManagementModal');
+}
+
+function toggleUserFormPinField() {
+  const role = document.getElementById('umRole').value;
+  const pinGroup = document.getElementById('umPinGroup');
+  if (role === 'supervisor' || role === 'owner' || role === 'super_admin') pinGroup.classList.remove('hidden');
+  else pinGroup.classList.add('hidden');
+}
+
+function resetUserManagementForm() {
+  document.getElementById('umEditUserId').value = '';
+  document.getElementById('umFullName').value = '';
+  const usernameEl = document.getElementById('umUsername');
+  usernameEl.value = '';
+  usernameEl.disabled = false;
+
+  const branchGroup = document.getElementById('umBranchGroup');
+  const branchSelect = document.getElementById('umBranchSelect');
+  const roleSelect = document.getElementById('umRole');
+
+  if (isSuperAdmin()) {
+    if (branchGroup) branchGroup.classList.remove('hidden');
+    if (branchSelect) {
+      branchSelect.disabled = false;
+      if (!isAllBranchesMode()) branchSelect.value = AppState.activeBranchId;
+    }
+    roleSelect.innerHTML = `
+      <option value="cashier">Kasir / Pembuat Laporan</option>
+      <option value="supervisor">Supervisor Cabang</option>
+      <option value="owner">Owner Cabang (= Supervisor)</option>
+    `;
+    roleSelect.disabled = false;
+  } else {
+    if (branchGroup) branchGroup.classList.add('hidden');
+    roleSelect.innerHTML = `<option value="cashier">Kasir / Pembuat Laporan</option>`;
+    roleSelect.value = 'cashier';
+    roleSelect.disabled = true;
+  }
+
+  document.getElementById('umPassword').value = '';
+  document.getElementById('umPassword').required = true;
+  document.getElementById('umPasswordLabel').textContent = 'Password (Min. 4)';
+  document.getElementById('umPinCode').value = '';
+  document.getElementById('umFormTitle').textContent = 'Tambah User Baru';
+  document.getElementById('umSubmitBtn').textContent = '+ Simpan User';
+  document.getElementById('umCancelEditBtn').classList.add('hidden');
+  const formCard = document.getElementById('umFormCard');
+  if (formCard) formCard.className = 'p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 transition-colors';
+  toggleUserFormPinField();
+}
+
+function renderUsersTable() {
+  const tbody = document.getElementById('umUsersTableBody');
+  if (!tbody) return;
+
+  const sa = isSuperAdmin();
+  const visibleUsers = sa
+    ? AppState.users
+    : AppState.users.filter(u => u.branchId === AppState.currentUser.branchId && u.role !== 'super_admin');
+
+  tbody.innerHTML = visibleUsers.map(u => {
+    const active = u.isActive !== false;
+    const isSelf = AppState.currentUser && u.id === AppState.currentUser.id;
+    const canManageRow = sa ? (u.role !== 'super_admin' || isSelf) : (u.role === 'cashier' && u.branchId === AppState.currentUser.branchId);
+
+    const roleBadge = u.role === 'super_admin'
+      ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-900 border border-amber-300">SUPER ADMIN</span>'
+      : u.role === 'owner'
+        ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-purple-100 text-purple-900 border border-purple-300">OWNER CABANG</span>'
+        : u.role === 'supervisor'
+          ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200">SUPERVISOR</span>'
+          : '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 border border-emerald-200">KASIR</span>';
+
+    const statusBadge = active
+      ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Aktif</span>'
+      : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500 border border-slate-200">Nonaktif</span>';
+
+    const branchText = u.role === 'super_admin'
+      ? '<span class="text-[11px] font-bold text-amber-700">Semua Cabang (Pusat)</span>'
+      : `<span class="text-[11px] font-semibold text-slate-700">${escapeHtml(u.branchCode ? `${u.branchCode} • ${u.branchName}` : getBranchLabelById(u.branchId))}</span>`;
+
+    return `
+      <tr class="hover:bg-slate-50">
+        <td class="py-2.5 px-3 font-bold text-slate-900">
+          ${escapeHtml(u.fullName)} ${isSelf ? '<span class="text-[10px] text-sky-600">(Anda)</span>' : ''}
+        </td>
+        <td class="py-2.5 px-3 font-mono text-slate-700">${escapeHtml(u.username)}</td>
+        <td class="py-2.5 px-3">${branchText}</td>
+        <td class="py-2.5 px-3">${roleBadge}</td>
+        <td class="py-2.5 px-3 text-center">${statusBadge}</td>
+        <td class="py-2.5 px-3 text-center whitespace-nowrap">
+          ${canManageRow ? `
+            <div class="flex items-center justify-center space-x-1">
+              <button type="button" onclick="editUserRow('${u.id}')" title="Edit User" class="p-1.5 text-blue-600 bg-blue-50/70 hover:bg-blue-100 rounded transition">
+                <i class="fa-regular fa-pen-to-square"></i>
+              </button>
+              ${u.role !== 'super_admin' ? `
+                <button type="button" onclick="toggleUserActive('${u.id}')" title="${active ? 'Nonaktifkan' : 'Aktifkan'}" class="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded">
+                  <i class="fa-solid ${active ? 'fa-user-slash' : 'fa-user-check'}"></i>
+                </button>
+                ${!isSelf ? `
+                  <button type="button" onclick="deleteUserRow('${u.id}')" title="Hapus User" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded">
+                    <i class="fa-regular fa-trash-can"></i>
+                  </button>
+                ` : ''}
+              ` : ''}
+            </div>
+          ` : `<span class="text-slate-300 text-xs"><i class="fa-solid fa-lock"></i></span>`}
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function editUserRow(userId) {
+  const user = AppState.users.find(u => u.id === userId);
+  if (!user) return;
+  document.getElementById('umEditUserId').value = user.id;
+  document.getElementById('umFullName').value = user.fullName;
+  const usernameEl = document.getElementById('umUsername');
+  usernameEl.value = user.username;
+  usernameEl.disabled = false;
+
+  const branchGroup = document.getElementById('umBranchGroup');
+  const branchSelect = document.getElementById('umBranchSelect');
+  const roleSelect = document.getElementById('umRole');
+
+  if (user.role === 'super_admin') {
+    if (branchGroup) branchGroup.classList.add('hidden');
+    roleSelect.innerHTML = `<option value="super_admin">Super Admin Pusat (Tunggal)</option>`;
+    roleSelect.value = 'super_admin';
+    roleSelect.disabled = true;
+  } else if (isSuperAdmin()) {
+    if (branchGroup) branchGroup.classList.remove('hidden');
+    if (branchSelect) {
+      const targetBr = user.branchId || (AppState.branches[0] && AppState.branches[0].id) || DEFAULT_BRANCH_ID;
+      branchSelect.value = targetBr;
+    }
+    roleSelect.innerHTML = `
+      <option value="cashier">Kasir / Pembuat Laporan</option>
+      <option value="supervisor">Supervisor Cabang</option>
+      <option value="owner">Owner Cabang (= Supervisor)</option>
+    `;
+    roleSelect.value = user.role;
+    roleSelect.disabled = false;
+  } else {
+    if (branchGroup) branchGroup.classList.add('hidden');
+    roleSelect.innerHTML = `<option value="cashier">Kasir / Pembuat Laporan</option>`;
+    roleSelect.value = 'cashier';
+    roleSelect.disabled = true;
+  }
+
+  document.getElementById('umPassword').value = '';
+  document.getElementById('umPassword').required = false;
+  document.getElementById('umPasswordLabel').textContent = 'Reset Password (Opsional)';
+  document.getElementById('umPinCode').value = '';
+  document.getElementById('umFormTitle').textContent = `Edit User: ${user.fullName}`;
+  document.getElementById('umSubmitBtn').textContent = 'Simpan Perubahan';
+  document.getElementById('umCancelEditBtn').classList.remove('hidden');
+
+  const pinGroup = document.getElementById('umPinGroup');
+  if (user.role === 'owner' || user.role === 'supervisor' || user.role === 'super_admin') pinGroup.classList.remove('hidden');
+  else pinGroup.classList.add('hidden');
+
+  const formCard = document.getElementById('umFormCard');
+  if (formCard) formCard.className = 'p-4 rounded-2xl bg-indigo-50/70 border-2 border-indigo-400 space-y-3 transition-colors';
+  const scrollBody = document.getElementById('umScrollBody');
+  if (scrollBody) scrollBody.scrollTo({ top: 0, behavior: 'smooth' });
+  setTimeout(() => {
+    const nameEl = document.getElementById('umFullName');
+    if (nameEl) nameEl.focus();
+  }, 150);
+  showToast(`Mode Edit User: ${user.fullName}`, 'info');
+}
+
+async function handleSaveUserForm(event) {
+  event.preventDefault();
+  if (!isManager()) return;
+
+  const editId = document.getElementById('umEditUserId').value;
+  const fullName = document.getElementById('umFullName').value.trim();
+  const username = document.getElementById('umUsername').value.trim().toLowerCase().replace(/\s+/g, '');
+  const role = document.getElementById('umRole').value;
+  const branchId = isSuperAdmin() ? document.getElementById('umBranchSelect').value : AppState.currentUser.branchId;
+  const password = document.getElementById('umPassword').value;
+  const pinCode = document.getElementById('umPinCode').value.trim();
+
+  if (!username) {
+    showToast('Username tidak boleh kosong.', 'warning');
+    return;
+  }
+  if (!editId && password.length < 4) {
+    showToast('Password minimal 4 karakter untuk user baru.', 'warning');
+    return;
+  }
+  if (editId && password && password.length < 4) {
+    showToast('Password baru minimal 4 karakter.', 'warning');
+    return;
+  }
+
+  if (API_CONFIG.isOnline) {
+    if (editId) {
+      const payload = { username, fullName, role };
+      if (isSuperAdmin() && role !== 'super_admin') payload.branchId = branchId;
+      if (password) payload.password = password;
+      if ((role === 'owner' || role === 'supervisor' || role === 'super_admin') && pinCode) payload.pinCode = pinCode;
+      const res = await apiFetch(`/users/${encodeURIComponent(editId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        showToast(res.data.message || 'Gagal memperbarui user.', 'error');
+        return;
+      }
+      showToast(res.data.message, 'success');
+    } else {
+      const res = await apiFetch('/users', {
+        method: 'POST',
+        body: JSON.stringify({ username, fullName, role, branchId, password, pinCode })
+      });
+      if (!res.ok) {
+        showToast(res.data.message || 'Gagal menambahkan user.', 'error');
+        return;
+      }
+      showToast(res.data.message, 'success');
+    }
+    const brParam = isSuperAdmin() ? 'all' : encodeURIComponent(AppState.activeBranchId);
+    const listRes = await apiFetch(`/users?branchId=${brParam}`);
+    if (listRes.ok && Array.isArray(listRes.data.data)) AppState.users = listRes.data.data;
+  } else {
+    const users = loadLocalUsersStore();
+    if (editId) {
+      const idx = users.findIndex(u => u.id === editId);
+      if (idx === -1) return;
+      if (users.some(u => u.id !== editId && u.username.toLowerCase() === username)) {
+        showToast(`Username "${username}" sudah digunakan.`, 'error');
+        return;
+      }
+      if (username !== users[idx].username && !password) {
+        showToast('Masukkan password baru (min. 4 karakter) saat mengubah username pada mode offline.', 'warning');
+        return;
+      }
+      users[idx].username = username;
+      users[idx].fullName = fullName;
+      if (users[idx].role !== 'super_admin') {
+        users[idx].role = role;
+        users[idx].branchId = branchId;
+      }
+      if (password) users[idx].passwordHash = hashLocalCredential(users[idx].username, password);
+      if ((users[idx].role === 'owner' || users[idx].role === 'supervisor' || users[idx].role === 'super_admin') && pinCode) users[idx].pinCode = pinCode;
+      if (users[idx].role === 'cashier') users[idx].pinCode = null;
+      showToast(`User ${fullName} diperbarui (Offline).`, 'success');
+    } else {
+      if (role === 'super_admin') {
+        showToast('Sistem hanya mengizinkan satu akun Super Admin.', 'error');
+        return;
+      }
+      if (users.some(u => u.username.toLowerCase() === username)) {
+        showToast(`Username "${username}" sudah digunakan.`, 'error');
+        return;
+      }
+      const nextRoleOffline = isSuperAdmin() ? role : 'cashier';
+      users.push({
+        id: `usr-${Date.now()}`,
+        username,
+        fullName,
+        role: nextRoleOffline,
+        branchId,
+        passwordHash: hashLocalCredential(username, password),
+        pinCode: (nextRoleOffline === 'supervisor' || nextRoleOffline === 'owner') ? (pinCode || null) : null,
+        isActive: true
+      });
+      showToast(`User ${fullName} ditambahkan (Offline).`, 'success');
+    }
+    saveLocalUsersStore(users);
+    AppState.users = users;
+  }
+
+  resetUserManagementForm();
+  renderUsersTable();
+  populatePembuatLaporanDropdowns();
+}
+
+async function toggleUserActive(userId) {
+  if (!isManager()) return;
+  const user = AppState.users.find(u => u.id === userId);
+  if (!user || user.role === 'super_admin') return;
+  const nextActive = !(user.isActive !== false);
+
+  if (API_CONFIG.isOnline) {
+    const res = await apiFetch(`/users/${encodeURIComponent(userId)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ isActive: nextActive })
+    });
+    if (!res.ok) {
+      showToast(res.data.message || 'Gagal mengubah status user.', 'error');
+      return;
+    }
+    const brParam = isSuperAdmin() ? 'all' : encodeURIComponent(AppState.activeBranchId);
+    const listRes = await apiFetch(`/users?branchId=${brParam}`);
+    if (listRes.ok && Array.isArray(listRes.data.data)) AppState.users = listRes.data.data;
+  } else {
+    const users = loadLocalUsersStore();
+    const idx = users.findIndex(u => u.id === userId);
+    if (idx === -1) return;
+    users[idx].isActive = nextActive;
+    saveLocalUsersStore(users);
+    AppState.users = users;
+  }
+
+  renderUsersTable();
+  showToast(`Status ${user.fullName} diubah menjadi ${nextActive ? 'Aktif' : 'Nonaktif'}.`, 'info');
+}
+
+async function deleteUserRow(userId) {
+  if (!isManager()) return;
+  const user = AppState.users.find(u => u.id === userId);
+  if (!user || user.role === 'super_admin') return;
+  if (!confirm(`Yakin ingin menghapus akun "${user.fullName}" (@${user.username})?`)) return;
+
+  if (API_CONFIG.isOnline) {
+    const res = await apiFetch(`/users/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      showToast(res.data.message || 'Gagal menghapus user.', 'error');
+      return;
+    }
+    const brParam = isSuperAdmin() ? 'all' : encodeURIComponent(AppState.activeBranchId);
+    const listRes = await apiFetch(`/users?branchId=${brParam}`);
+    if (listRes.ok && Array.isArray(listRes.data.data)) AppState.users = listRes.data.data;
+  } else {
+    const users = loadLocalUsersStore();
+    const filtered = users.filter(u => u.id !== userId);
+    saveLocalUsersStore(filtered);
+    AppState.users = filtered;
+  }
+
+  renderUsersTable();
+  populatePembuatLaporanDropdowns();
+  showToast(`User ${user.fullName} telah dihapus.`, 'info');
+}
+
+// ==============================================================================
+// LEDGER CALCULATION ENGINE (PER CABANG ATAU GABUNGAN SEMUA CABANG)
+// ==============================================================================
+
 function getFilteredTransactions() {
   return AppState.transactions.filter(tx => {
-    // Date filter
+    const txBranch = tx.branchId || DEFAULT_BRANCH_ID;
+    if (!isAllBranchesMode() && txBranch !== AppState.activeBranchId) {
+      return false;
+    }
+
     if (AppState.periodMode === 'day') {
       if (tx.date !== AppState.selectedDate) return false;
     } else {
       if (tx.date < AppState.rangeStartDate || tx.date > AppState.rangeEndDate) return false;
     }
 
-    // Cash filter
     if (AppState.filter.cashOnly && !tx.isCash) return false;
-
-    // Type filter
     if (AppState.filter.type !== 'all' && tx.type !== AppState.filter.type) return false;
 
-    // Channel filter (Tunai, QRIS, Transfer)
     if (AppState.filter.channel !== 'all') {
       const ch = getTransactionChannel(tx);
       if (ch !== AppState.filter.channel) return false;
     }
 
-    // Category filter
     if (AppState.filter.category !== 'all' && tx.category !== AppState.filter.category) return false;
-
-    // Verification filter
     if (AppState.filter.verified === 'yes' && !tx.verified) return false;
     if (AppState.filter.verified === 'no' && tx.verified) return false;
 
-    // Keyword search
     if (AppState.filter.keyword) {
       const kw = AppState.filter.keyword.toLowerCase();
       const matchDesc = (tx.description || '').toLowerCase().includes(kw);
       const matchReceipt = (tx.receiptNo || '').toLowerCase().includes(kw);
       const matchCat = (tx.category || '').toLowerCase().includes(kw);
-      if (!matchDesc && !matchReceipt && !matchCat) return false;
+      const matchUser = (tx.createdByName || tx.cashier || '').toLowerCase().includes(kw);
+      const matchBranch = (tx.branchCode || tx.branchName || '').toLowerCase().includes(kw);
+      if (!matchDesc && !matchReceipt && !matchCat && !matchUser && !matchBranch) return false;
     }
 
     return true;
@@ -343,13 +1709,45 @@ function getTransactionChannel(tx) {
   return 'Tunai';
 }
 
-/**
- * Calculate Summary Metrics:
- * 1. TOTAL PEMASUKAN HARI INI: Tunai, QRIS, Transfer
- * 2. SALDO TUNAI HARI INI (Laci Kasir): Modal Awal + Tunai - Kas Kecil
- */
 function calculateCashSummary() {
+  if (isAllBranchesMode()) {
+    const rows = (API_CONFIG.isOnline && AppState.allBranchesSummary.length > 0)
+      ? AppState.allBranchesSummary
+      : computeLocalBranchesSummary();
+
+    const saldoModalAwal = rows.reduce((s, r) => s + Number(r.modalAwal || 0), 0);
+    const totalPemasukanTunai = rows.reduce((s, r) => s + Number(r.tunai || 0), 0);
+    const totalPemasukanQris = rows.reduce((s, r) => s + Number(r.qris || 0), 0);
+    const totalPemasukanTransfer = rows.reduce((s, r) => s + Number(r.transfer || 0), 0);
+    const totalPengeluaranKasKecil = rows.reduce((s, r) => s + Number(r.kasKecil || 0), 0);
+    const totalFisikUangLaci = rows.reduce((s, r) => s + Number(r.fisikLaci || 0), 0);
+    const transactionCount = rows.reduce((s, r) => s + Number(r.txCount || 0), 0);
+
+    const totalPemasukanHariIni = totalPemasukanTunai + totalPemasukanQris + totalPemasukanTransfer;
+    const totalMutasiMasukKas = saldoModalAwal + totalPemasukanTunai;
+    const saldoAkhirBukuKas = saldoModalAwal + totalPemasukanTunai - totalPengeluaranKasKecil;
+    const selisihKasir = totalFisikUangLaci - saldoAkhirBukuKas;
+
+    let statusSelisih = 'SEIMBANG';
+    let statusBadgeClass = 'bg-emerald-500 text-white';
+    if (selisihKasir > 0) {
+      statusSelisih = `SELISIH LEBIH (+${formatRupiah(selisihKasir)})`;
+      statusBadgeClass = 'bg-amber-500 text-white';
+    } else if (selisihKasir < 0) {
+      statusSelisih = `SELISIH KURANG (${formatRupiah(selisihKasir)})`;
+      statusBadgeClass = 'bg-rose-500 text-white';
+    }
+
+    return {
+      saldoModalAwal, totalPemasukanTunai, totalPemasukanQris, totalPemasukanTransfer,
+      totalPemasukanHariIni, totalMutasiMasukKas, totalPengeluaranKasKecil,
+      saldoAkhirBukuKas, totalFisikUangLaci, selisihKasir,
+      statusSelisih, statusBadgeClass, transactionCount
+    };
+  }
+
   const activeTxList = AppState.transactions.filter(tx => {
+    if ((tx.branchId || DEFAULT_BRANCH_ID) !== AppState.activeBranchId) return false;
     if (AppState.periodMode === 'day') {
       return tx.date === AppState.selectedDate;
     } else {
@@ -357,11 +1755,11 @@ function calculateCashSummary() {
     }
   });
 
-  // A. Saldo Modal Kas Awal
-  const modalTx = activeTxList.find(tx => tx.isModal && tx.isCash);
-  const saldoModalAwal = modalTx ? Number(modalTx.amountIn) : Number(AppState.modalAwal || 0);
+  const modalTxList = activeTxList.filter(tx => tx.isModal && tx.isCash);
+  const saldoModalAwal = modalTxList.length > 0
+    ? modalTxList.reduce((sum, tx) => sum + Number(tx.amountIn || 0), 0)
+    : Number(AppState.modalAwal || 0);
 
-  // Pemasukan: Tunai, QRIS, Transfer (Tanpa Detail Berbelit)
   let totalPemasukanTunai = 0;
   let totalPemasukanQris = 0;
   let totalPemasukanTransfer = 0;
@@ -380,24 +1778,15 @@ function calculateCashSummary() {
     }
   });
 
-  // Total Pemasukan Hari Ini (Grand Total Omset)
   const totalPemasukanHariIni = totalPemasukanTunai + totalPemasukanQris + totalPemasukanTransfer;
-
-  // Total Mutasi Masuk Kas Laci (Modal + Tunai)
   const totalMutasiMasukKas = saldoModalAwal + totalPemasukanTunai;
 
-  // D. Total Pengeluaran Kas Kecil (<250rb)
   const totalPengeluaranKasKecil = activeTxList
     .filter(tx => tx.isCash && tx.type === 'expense')
     .reduce((sum, tx) => sum + Number(tx.amountOut || 0), 0);
 
-  // E. SALDO AKHIR BUKU KAS (A + B - D) = SALDO TUNAI HARI INI
   const saldoAkhirBukuKas = saldoModalAwal + totalPemasukanTunai - totalPengeluaranKasKecil;
-
-  // F. Total Fisik Uang Tunai di Laci Kasir (calculated from denominations)
   const totalFisikUangLaci = calculateDenominationsTotal(AppState.denominations);
-
-  // G. Selisih Kasir (Fisik - Buku)
   const selisihKasir = totalFisikUangLaci - saldoAkhirBukuKas;
 
   let statusSelisih = 'SEIMBANG';
@@ -429,17 +1818,9 @@ function calculateCashSummary() {
 
 function calculateDenominationsTotal(denom) {
   const values = {
-    k100k: 100000,
-    k50k: 50000,
-    k20k: 20000,
-    k10k: 10000,
-    k5k: 5000,
-    k2k: 2000,
-    k1k: 1000,
-    c1000: 1000,
-    c500: 500,
-    c200: 200,
-    c100: 100
+    k100k: 100000, k50k: 50000, k20k: 20000, k10k: 10000,
+    k5k: 5000, k2k: 2000, k1k: 1000,
+    c1000: 1000, c500: 500, c200: 200, c100: 100
   };
 
   let total = 0;
@@ -450,25 +1831,20 @@ function calculateDenominationsTotal(denom) {
 }
 
 // ==============================================================================
-// RENDER ENGINE (HERO CARDS & TABLE)
+// RENDER ENGINE
 // ==============================================================================
 
 function renderAll() {
   const summary = calculateCashSummary();
   renderHeroCards(summary);
   renderSummaryRecapBoxes(summary);
+  renderAllBranchesOverview();
   renderTransactionTable();
   renderDenominationSummary(summary);
   renderHeaderMetadata();
 }
 
-/**
- * Render Two Companion Hero Cards:
- * 1. SALDO TUNAI HARI INI (Laci Kasir)
- * 2. TOTAL PEMASUKAN HARI INI (Tunai, QRIS, Transfer)
- */
 function renderHeroCards(summary) {
-  // 1. Saldo Tunai Hari Ini (Laci)
   const elSaldoHariIni = document.getElementById('heroSaldoTunaiDisplay');
   const elStatusBadge = document.getElementById('heroStatusBadge');
   const elStatusText = document.getElementById('heroStatusText');
@@ -491,14 +1867,12 @@ function renderHeroCards(summary) {
   }
 
   if (elDateTitle) elDateTitle.textContent = formatIndonesianDate(AppState.selectedDate);
-  if (elShiftBadge) elShiftBadge.textContent = AppState.shift;
+  if (elShiftBadge) elShiftBadge.textContent = isAllBranchesMode() ? 'Gabungan Semua Cabang' : AppState.shift;
 
-  // Mini-stats inside Hero Saldo Tunai
   document.getElementById('heroModalAwal').textContent = formatRupiah(summary.saldoModalAwal);
   document.getElementById('heroTunaiMasuk').textContent = `(+) ${formatRupiah(summary.totalPemasukanTunai)}`;
   document.getElementById('heroPengeluaranKasKecil').textContent = `(-) ${formatRupiah(summary.totalPengeluaranKasKecil)}`;
 
-  // 2. Total Pemasukan Hari Ini (Tunai, QRIS, Transfer)
   const elTotalPemasukan = document.getElementById('cardTotalPemasukanDisplay');
   const elIncomeTunai = document.getElementById('cardIncomeTunaiDisplay');
   const elIncomeQris = document.getElementById('cardIncomeQrisDisplay');
@@ -510,9 +1884,6 @@ function renderHeroCards(summary) {
   if (elIncomeTransfer) elIncomeTransfer.textContent = formatRupiah(summary.totalPemasukanTransfer);
 }
 
-/**
- * Render Rekapitulasi Posisi Kas (Closing Shift) A s/d G box
- */
 function renderSummaryRecapBoxes(summary) {
   document.getElementById('recapModalAwal').textContent = formatRupiah(summary.saldoModalAwal);
   document.getElementById('recapPenjualanTunai').textContent = `(+) ${formatRupiah(summary.totalPemasukanTunai)}`;
@@ -538,22 +1909,73 @@ function renderSummaryRecapBoxes(summary) {
         : 'text-rose-700'
   }`;
 
-  // Footer Totals in Transaction Table
   document.getElementById('tableTotalMasuk').textContent = formatRupiah(summary.totalMutasiMasukKas);
   document.getElementById('tableTotalKeluar').textContent = formatRupiah(summary.totalPengeluaranKasKecil);
 }
 
-function renderHeaderMetadata() {
-  const storeNameEl = document.getElementById('storeHeaderName');
-  if (storeNameEl) storeNameEl.textContent = AppState.shopProfile.name;
+function getActiveOperatorName() {
+  if (AppState.currentUser && AppState.currentUser.fullName) {
+    return AppState.currentUser.fullName;
+  }
+  return AppState.cashier || 'Kasir';
+}
 
-  const headerSelect = document.getElementById('headerPembuatLaporanSelect');
-  if (headerSelect && headerSelect.value !== AppState.cashier) {
-    headerSelect.value = AppState.cashier;
+function getActiveBranchDisplayTitle() {
+  if (isAllBranchesMode()) return 'SNAPRINT PUSAT (SEMUA CABANG)';
+  const br = getActiveBranchObj();
+  return (br && br.name) ? br.name : (AppState.shopProfile.name || DEFAULT_SHOP_PROFILE.name);
+}
+
+function renderHeaderMetadata() {
+  const branchObj = getActiveBranchObj();
+  const branchTitle = getActiveBranchDisplayTitle();
+
+  const storeNameEl = document.getElementById('storeHeaderName');
+  if (storeNameEl) {
+    storeNameEl.textContent = branchTitle;
   }
 
-  const cashierEl = document.getElementById('headerCashierName');
-  if (cashierEl) cashierEl.textContent = AppState.cashier;
+  const storeSubtitleEl = document.getElementById('storeHeaderSubtitle');
+  if (storeSubtitleEl) {
+    storeSubtitleEl.textContent = isAllBranchesMode()
+      ? 'Konsolidasi Kas & Omset Seluruh Cabang'
+      : (branchObj?.address ? branchObj.address : (branchObj?.tagline || 'Buku Kas Harian Tunai'));
+  }
+
+  const footerStoreEl = document.getElementById('footerStoreName');
+  if (footerStoreEl) {
+    footerStoreEl.textContent = branchTitle;
+  }
+
+  document.title = AppState.currentUser
+    ? `Saldo Tunai & Pemasukan - ${branchTitle}`
+    : 'Saldo Tunai & Pemasukan Hari Ini - SNAPRINT MULTI-CABANG';
+
+  const activeName = getActiveOperatorName();
+  const userNameEl = document.getElementById('headerActiveUserName');
+  const userRoleEl = document.getElementById('headerActiveUserRole');
+
+  if (userNameEl) {
+    userNameEl.textContent = AppState.currentUser ? activeName : 'Belum Login';
+  }
+  if (userRoleEl) {
+    if (!AppState.currentUser) {
+      userRoleEl.textContent = '-';
+      userRoleEl.className = 'px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-slate-200 text-slate-600 whitespace-nowrap';
+    } else if (isSuperAdmin()) {
+      userRoleEl.textContent = 'SUPER ADMIN';
+      userRoleEl.className = 'px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap';
+    } else if (isOwner()) {
+      userRoleEl.textContent = 'OWNER CABANG';
+      userRoleEl.className = 'px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-purple-100 text-purple-900 border border-purple-300 whitespace-nowrap';
+    } else if (isSupervisor()) {
+      userRoleEl.textContent = 'SUPERVISOR';
+      userRoleEl.className = 'px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-indigo-100 text-indigo-800 border border-indigo-200 whitespace-nowrap';
+    } else {
+      userRoleEl.textContent = 'KASIR';
+      userRoleEl.className = 'px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200 whitespace-nowrap';
+    }
+  }
 
   const supervisorEl = document.getElementById('headerSupervisorName');
   if (supervisorEl) supervisorEl.textContent = AppState.supervisor;
@@ -562,7 +1984,7 @@ function renderHeaderMetadata() {
   if (signBoxSupervisorEl) signBoxSupervisorEl.textContent = `( ${AppState.supervisor} )`;
 
   const signBoxCashierEl = document.getElementById('signBoxCashier');
-  if (signBoxCashierEl) signBoxCashierEl.textContent = `( ${AppState.cashier} )`;
+  if (signBoxCashierEl) signBoxCashierEl.textContent = `( ${activeName} )`;
 
   const signBoxSupervisorDateEl = document.getElementById('signBoxSupervisorDate');
   if (signBoxSupervisorDateEl) signBoxSupervisorDateEl.textContent = `Tgl: ${formatIndonesianShortDate(AppState.selectedDate)}`;
@@ -571,16 +1993,12 @@ function renderHeaderMetadata() {
   if (signBoxCashierDateEl) signBoxCashierDateEl.textContent = `Tgl: ${formatIndonesianShortDate(AppState.selectedDate)}`;
 }
 
-/**
- * Render Transaction Table with running balance & official SOP-FIN-01 columns
- */
 function renderTransactionTable() {
   const tbody = document.getElementById('transactionTableBody');
   const emptyState = document.getElementById('tableEmptyState');
   const countBadge = document.getElementById('txCountBadge');
   
   const transactions = getFilteredTransactions();
-
   if (countBadge) countBadge.textContent = `${transactions.length} Baris`;
 
   if (transactions.length === 0) {
@@ -590,45 +2008,47 @@ function renderTransactionTable() {
   }
 
   emptyState.classList.add('hidden');
-
-  // Sort by time or creation
   transactions.sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'));
 
   let html = '';
   let runningBalance = 0;
+  const mgr = isManager();
+  const showBranchTag = isAllBranchesMode();
 
   transactions.forEach((tx, index) => {
-    // Running balance for cash ledger
     if (tx.isCash) {
       runningBalance += Number(tx.amountIn || 0) - Number(tx.amountOut || 0);
     }
 
     const channel = getTransactionChannel(tx);
-    const isOverLimit = tx.type === 'expense' && tx.amountOut >= AppState.shopProfile.pettyCashLimit;
+    const pettyLimit = Number(AppState.shopProfile.pettyCashLimit) || 250000;
+    const isOverLimit = tx.type === 'expense' && tx.amountOut >= pettyLimit;
     const rowClass = isOverLimit ? 'bg-amber-50/70' : '';
+    const actorName = tx.createdByName || tx.cashier || '';
+    const branchCode = tx.branchCode || (AppState.branches.find(b => b.id === tx.branchId)?.code) || '';
+    const verifyTitle = tx.verified
+      ? `Terverifikasi${tx.verifiedBy ? ' oleh ' + tx.verifiedBy : ''}`
+      : (mgr ? 'Klik untuk memberi paraf verifikasi Supervisor' : 'Menunggu paraf Supervisor');
 
     html += `
       <tr class="border-b border-slate-100 hover:bg-slate-50 transition group ${rowClass}">
-        <!-- NO -->
         <td class="py-3 px-3 text-center font-bold text-slate-500 font-mono-num text-xs">
           ${index + 1}
         </td>
 
-        <!-- WAKTU -->
         <td class="py-3 px-3 text-center text-slate-700 font-mono-num text-xs font-semibold whitespace-nowrap">
-          <i class="fa-regular fa-clock text-slate-400 mr-1 text-[11px]"></i>${tx.time || '00:00'}
+          <i class="fa-regular fa-clock text-slate-400 mr-1 text-[11px]"></i>${escapeHtml(tx.time || '00:00')}
         </td>
 
-        <!-- NO. BUKTI / NOTA -->
         <td class="py-3 px-3 font-mono-num text-xs font-bold text-slate-900 whitespace-nowrap">
           <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
             ${escapeHtml(tx.receiptNo || '-')}
           </span>
         </td>
 
-        <!-- KETERANGAN TRANSAKSI -->
         <td class="py-3 px-3 text-slate-800 text-xs">
           <div class="font-medium flex items-center gap-1.5 flex-wrap">
+            ${showBranchTag && branchCode ? `<span class="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">${escapeHtml(branchCode)}</span>` : ''}
             <span>${escapeHtml(tx.description)}</span>
             ${tx.type === 'income' ? `
               <span class="px-2 py-0.2 rounded-full text-[10px] font-bold ${
@@ -637,13 +2057,13 @@ function renderTransactionTable() {
                   : channel === 'QRIS'
                     ? 'bg-violet-100 text-violet-800'
                     : 'bg-blue-100 text-blue-800'
-              }">${channel}</span>
+              }">${escapeHtml(channel)}</span>
             ` : ''}
             ${isOverLimit ? `<span class="px-1.5 py-0.2 rounded text-[10px] bg-amber-100 text-amber-800 font-bold border border-amber-300" title="Melebihi limit SOP"><i class="fa-solid fa-triangle-exclamation"></i> ≥250rb</span>` : ''}
           </div>
+          ${actorName ? `<div class="text-[10px] text-slate-400 mt-0.5"><i class="fa-regular fa-user mr-1"></i>Oleh: <span class="font-semibold text-slate-500">${escapeHtml(actorName)}</span>${tx.verified && tx.verifiedBy ? ` • Paraf: <span class="text-emerald-700 font-semibold">${escapeHtml(tx.verifiedBy)}</span>` : ''}</div>` : ''}
         </td>
 
-        <!-- KATEGORI AKUN -->
         <td class="py-3 px-3 whitespace-nowrap">
           <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${getCategoryBadgeColor(tx.category, tx.type)}">
             <i class="fa-solid ${getCategoryIcon(tx.category)} text-[10px]"></i>
@@ -651,38 +2071,39 @@ function renderTransactionTable() {
           </span>
         </td>
 
-        <!-- MASUK (RP) -->
         <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-emerald-700 whitespace-nowrap">
           ${tx.amountIn > 0 ? formatRupiah(tx.amountIn) : '-'}
         </td>
 
-        <!-- KELUAR (<250RB) -->
         <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-rose-600 whitespace-nowrap">
           ${tx.amountOut > 0 ? formatRupiah(tx.amountOut) : '-'}
         </td>
 
-        <!-- SALDO BERJALAN -->
         <td class="py-3 px-3 text-right font-mono-num text-xs font-black text-slate-800 bg-slate-50/60 whitespace-nowrap">
           ${tx.isCash ? formatRupiah(runningBalance) : '<span class="text-slate-400 font-normal text-[11px]">Non-Laci</span>'}
         </td>
 
-        <!-- PARAF / VERIFIKASI -->
         <td class="py-3 px-3 text-center whitespace-nowrap">
-          <button onclick="toggleVerifyTransaction('${tx.id}')" title="Klik untuk mengubah verifikasi" class="inline-flex items-center justify-center w-7 h-7 rounded-lg border ${tx.verified ? 'bg-emerald-100 border-emerald-300 text-emerald-700' : 'bg-slate-100 border-slate-300 text-slate-400'} hover:scale-105 transition">
-            <i class="fa-solid ${tx.verified ? 'fa-check' : 'fa-minus'} text-xs"></i>
+          <button onclick="toggleVerifyTransaction('${tx.id}')" title="${escapeHtml(verifyTitle)}" class="inline-flex items-center justify-center w-7 h-7 rounded-lg border ${tx.verified ? 'bg-emerald-100 border-emerald-300 text-emerald-700' : 'bg-amber-50 border-amber-300 text-amber-600'} ${mgr ? 'hover:scale-105 cursor-pointer' : 'opacity-75 cursor-not-allowed'} transition">
+            <i class="fa-solid ${tx.verified ? 'fa-check' : 'fa-clock'} text-xs"></i>
           </button>
         </td>
 
-        <!-- AKSI -->
         <td class="py-3 px-3 text-center whitespace-nowrap">
-          <div class="flex items-center justify-center space-x-1 opacity-80 group-hover:opacity-100 transition">
-            <button onclick="openEditTransactionModal('${tx.id}')" title="Edit Transaksi" class="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition">
-              <i class="fa-regular fa-pen-to-square text-xs"></i>
-            </button>
-            <button onclick="deleteTransaction('${tx.id}')" title="Hapus Transaksi" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded transition">
-              <i class="fa-regular fa-trash-can text-xs"></i>
-            </button>
-          </div>
+          ${mgr ? `
+            <div class="flex items-center justify-center space-x-1 opacity-80 group-hover:opacity-100 transition">
+              <button onclick="openEditTransactionModal('${tx.id}')" title="Edit Transaksi" class="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded transition">
+                <i class="fa-regular fa-pen-to-square text-xs"></i>
+              </button>
+              <button onclick="deleteTransaction('${tx.id}')" title="Hapus Transaksi" class="p-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded transition">
+                <i class="fa-regular fa-trash-can text-xs"></i>
+              </button>
+            </div>
+          ` : `
+            <span class="text-slate-300 text-xs" title="Edit/Hapus khusus Supervisor">
+              <i class="fa-solid fa-lock"></i>
+            </span>
+          `}
         </td>
       </tr>
     `;
@@ -727,12 +2148,13 @@ function renderDenominationSummary(summary) {
 }
 
 // ==============================================================================
-// MODAL: PEMASUKAN RINGKAS (TUNAI, QRIS, TRANSFER - TIDAK PERLU DETAIL)
+// MODAL: PEMASUKAN RINGKAS (TUNAI, QRIS, TRANSFER)
 // ==============================================================================
 
 let selectedIncomeChannel = 'Tunai';
 
 function openQuickIncomeModal(defaultChannel = 'Tunai') {
+  if (!requireSpecificBranch('mencatat pemasukan')) return;
   selectedIncomeChannel = defaultChannel;
   selectIncomeChannelTab(defaultChannel);
   
@@ -786,8 +2208,9 @@ function addQuickIncomeChip(amount) {
   input.value = current + amount;
 }
 
-function handleSaveQuickIncome(event) {
+async function handleSaveQuickIncome(event) {
   event.preventDefault();
+  if (!AppState.currentUser || !requireSpecificBranch('mencatat pemasukan')) return;
 
   const amount = Number(document.getElementById('quickIncomeAmount').value);
   const dateInput = document.getElementById('quickIncomeDateInput');
@@ -803,22 +2226,26 @@ function handleSaveQuickIncome(event) {
   }
 
   let desc = document.getElementById('quickIncomeDesc').value.trim();
-
   if (!amount || amount <= 0) {
     showToast('Nominal pemasukan harus lebih dari 0!', 'warning');
     return;
   }
 
-  // Auto description if empty (Tidak perlu detail)
   if (!desc) {
     desc = `Pemasukan ${selectedIncomeChannel}`;
   }
 
   const prefix = selectedIncomeChannel === 'Tunai' ? 'SP-' : selectedIncomeChannel === 'QRIS' ? 'QRIS-' : 'TRF-';
   const receiptNo = `${prefix}${Math.floor(100 + Math.random() * 900)}`;
+  const mgr = isManager();
+  const actorName = getActiveOperatorName();
+  const brObj = getActiveBranchObj();
 
   const newTx = {
     id: `tx-${Date.now()}`,
+    branchId: AppState.activeBranchId,
+    branchCode: brObj ? brObj.code : null,
+    branchName: brObj ? brObj.name : null,
     time,
     date,
     receiptNo,
@@ -830,43 +2257,43 @@ function handleSaveQuickIncome(event) {
     isModal: false,
     amountIn: amount,
     amountOut: 0,
-    verified: true,
+    verified: mgr,
+    verifiedBy: mgr ? actorName : null,
     shift: AppState.shift,
-    cashier: AppState.cashier
+    cashier: actorName,
+    createdById: AppState.currentUser.id,
+    createdByName: actorName
   };
 
   AppState.transactions.push(newTx);
   saveTransactionsToStorage();
   closeModal('quickIncomeModal');
 
-  // Simpan ke SQL MariaDB jika online
   if (API_CONFIG.isOnline) {
-    fetch(`${API_CONFIG.baseUrl}/transactions`, {
+    const res = await apiFetch('/transactions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newTx)
-    }).catch(e => console.warn('Gagal simpan transaksi ke SQL:', e));
+    }).catch(e => ({ ok: false, data: { message: e.message } }));
+    if (!res.ok) {
+      showToast('Gagal simpan ke SQL: ' + (res.data?.message || 'Error'), 'warning');
+    }
   }
 
-  // Jika tanggal inputan berbeda dari tanggal filter harian saat ini, pindahkan filter ke tanggal tersebut
   if (AppState.periodMode === 'day' && AppState.selectedDate !== date) {
     AppState.selectedDate = date;
     const filterDateInput = document.getElementById('filterDateInput');
     if (filterDateInput) filterDateInput.value = date;
+    await loadDenominationsFromSql(date);
   }
 
   renderAll();
   showToast(`Pemasukan ${selectedIncomeChannel} ${formatRupiah(amount)} [${formatIndonesianShortDate(date)}] berhasil dicatat!`, 'success');
 }
 
-/**
- * Direct Update Total Pemasukan Hari Ini: Tunai, QRIS, Transfer (Hanya 3 angka)
- */
 function openSetTotalIncomeModal() {
+  if (!requireSpecificBranch('mengatur total pemasukan')) return;
   const dateInput = document.getElementById('setTotalDateInput');
-  if (dateInput) {
-    dateInput.value = AppState.selectedDate;
-  }
+  if (dateInput) dateInput.value = AppState.selectedDate;
   syncSetTotalValuesForDate(AppState.selectedDate);
   openModal('setTotalIncomeModal');
 }
@@ -875,7 +2302,7 @@ function syncSetTotalValuesForDate(targetDate) {
   if (!targetDate) targetDate = AppState.selectedDate;
   let tunai = 0, qris = 0, transfer = 0;
   AppState.transactions.forEach(tx => {
-    if (tx.date === targetDate && tx.type === 'income' && !tx.isModal) {
+    if ((tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId && tx.date === targetDate && tx.type === 'income' && !tx.isModal) {
       if (tx.channel === 'Tunai') tunai += (Number(tx.amountIn) || 0);
       else if (tx.channel === 'QRIS') qris += (Number(tx.amountIn) || 0);
       else if (tx.channel === 'Transfer') transfer += (Number(tx.amountIn) || 0);
@@ -891,8 +2318,9 @@ function syncSetTotalValuesForDate(targetDate) {
   if (trfInput) trfInput.value = transfer;
 }
 
-function handleSaveSetTotalIncome(event) {
+async function handleSaveSetTotalIncome(event) {
   event.preventDefault();
+  if (!AppState.currentUser || !requireSpecificBranch('mengatur total pemasukan')) return;
 
   const dateInput = document.getElementById('setTotalDateInput');
   const targetDate = (dateInput && dateInput.value) ? dateInput.value : AppState.selectedDate;
@@ -901,9 +2329,8 @@ function handleSaveSetTotalIncome(event) {
   const newQris = Number(document.getElementById('setTotalQrisInput').value) || 0;
   const newTransfer = Number(document.getElementById('setTotalTransferInput').value) || 0;
 
-  // Remove existing non-modal income for the target date
   AppState.transactions = AppState.transactions.filter(tx => {
-    if (tx.date === targetDate && tx.type === 'income' && !tx.isModal) {
+    if ((tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId && tx.date === targetDate && tx.type === 'income' && !tx.isModal) {
       return false;
     }
     return true;
@@ -911,92 +2338,89 @@ function handleSaveSetTotalIncome(event) {
 
   const now = new Date();
   const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const mgr = isManager();
+  const actorName = getActiveOperatorName();
+  const brObj = getActiveBranchObj();
 
-  // Add consolidated rows (Tunai, QRIS, Transfer)
+  const common = {
+    branchId: AppState.activeBranchId,
+    branchCode: brObj ? brObj.code : null,
+    branchName: brObj ? brObj.name : null,
+    time,
+    date: targetDate,
+    type: 'income',
+    isModal: false,
+    amountOut: 0,
+    verified: mgr,
+    verifiedBy: mgr ? actorName : null,
+    shift: AppState.shift,
+    cashier: actorName,
+    createdById: AppState.currentUser.id,
+    createdByName: actorName
+  };
+
   if (newTunai > 0) {
     AppState.transactions.push({
+      ...common,
       id: `tx-tot-tunai-${Date.now()}`,
-      time,
-      date: targetDate,
       receiptNo: 'TOT-TUNAI',
       description: 'Total Pemasukan Tunai Hari Ini',
       category: 'Tunai',
       channel: 'Tunai',
-      type: 'income',
       isCash: true,
-      isModal: false,
-      amountIn: newTunai,
-      amountOut: 0,
-      verified: true,
-      shift: AppState.shift,
-      cashier: AppState.cashier
+      amountIn: newTunai
     });
   }
 
   if (newQris > 0) {
     AppState.transactions.push({
-      id: `tx-tot-qris-${Date.now()}`,
-      time,
-      date: targetDate,
+      ...common,
+      id: `tx-tot-qris-${Date.now() + 1}`,
       receiptNo: 'TOT-QRIS',
       description: 'Total Pemasukan QRIS Hari Ini',
       category: 'QRIS',
       channel: 'QRIS',
-      type: 'income',
       isCash: false,
-      isModal: false,
-      amountIn: newQris,
-      amountOut: 0,
-      verified: true,
-      shift: AppState.shift,
-      cashier: AppState.cashier
+      amountIn: newQris
     });
   }
 
   if (newTransfer > 0) {
     AppState.transactions.push({
-      id: `tx-tot-trf-${Date.now()}`,
-      time,
-      date: targetDate,
+      ...common,
+      id: `tx-tot-trf-${Date.now() + 2}`,
       receiptNo: 'TOT-TRF',
       description: 'Total Pemasukan Transfer Hari Ini',
       category: 'Transfer',
       channel: 'Transfer',
-      type: 'income',
       isCash: false,
-      isModal: false,
-      amountIn: newTransfer,
-      amountOut: 0,
-      verified: true,
-      shift: AppState.shift,
-      cashier: AppState.cashier
+      amountIn: newTransfer
     });
   }
 
   saveTransactionsToStorage();
   closeModal('setTotalIncomeModal');
 
-  // Simpan ke SQL MariaDB jika online
   if (API_CONFIG.isOnline) {
-    fetch(`${API_CONFIG.baseUrl}/transactions/set-totals`, {
+    await apiFetch('/transactions/set-totals', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        branchId: AppState.activeBranchId,
         date: targetDate,
         tunai: newTunai,
         qris: newQris,
         transfer: newTransfer,
         shift: AppState.shift,
-        cashier: AppState.cashier
+        cashier: actorName
       })
     }).catch(e => console.warn('Gagal simpan set-totals ke SQL:', e));
   }
 
-  // Pindahkan filter harian jika targetDate berbeda
   if (AppState.periodMode === 'day' && AppState.selectedDate !== targetDate) {
     AppState.selectedDate = targetDate;
     const filterDateInput = document.getElementById('filterDateInput');
     if (filterDateInput) filterDateInput.value = targetDate;
+    await loadDenominationsFromSql(targetDate);
   }
 
   renderAll();
@@ -1009,25 +2433,27 @@ function handleSaveSetTotalIncome(event) {
 // ==============================================================================
 
 function openSetModalAwal() {
+  if (!requireSpecificBranch('mengatur modal awal kasir')) return;
   const dateInput = document.getElementById('setModalAwalDateInput');
-  if (dateInput) {
-    dateInput.value = AppState.selectedDate;
-  }
+  if (dateInput) dateInput.value = AppState.selectedDate;
   syncModalAwalValueForDate(AppState.selectedDate);
   openModal('modalAwalDialog');
 }
 
 function syncModalAwalValueForDate(targetDate) {
   if (!targetDate) targetDate = AppState.selectedDate;
-  const existingModal = AppState.transactions.find(tx => tx.date === targetDate && tx.isModal);
+  const existingModal = AppState.transactions.find(tx =>
+    (tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId && tx.date === targetDate && tx.isModal
+  );
   const input = document.getElementById('setModalAwalInput');
   if (input) {
     input.value = existingModal ? existingModal.amountIn : (AppState.shopProfile.defaultModalAwal || 0);
   }
 }
 
-function handleSaveModalAwal(event) {
+async function handleSaveModalAwal(event) {
   event.preventDefault();
+  if (!AppState.currentUser || !requireSpecificBranch('mengatur modal awal')) return;
 
   const dateInput = document.getElementById('setModalAwalDateInput');
   const targetDate = (dateInput && dateInput.value) ? dateInput.value : AppState.selectedDate;
@@ -1035,17 +2461,28 @@ function handleSaveModalAwal(event) {
 
   AppState.modalAwal = val;
   AppState.shopProfile.defaultModalAwal = val;
+  const mgr = isManager();
+  const actorName = getActiveOperatorName();
+  const brObj = getActiveBranchObj();
 
-  const existingModal = AppState.transactions.find(tx => tx.date === targetDate && tx.isModal);
+  const existingModal = AppState.transactions.find(tx =>
+    (tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId && tx.date === targetDate && tx.isModal
+  );
   if (existingModal) {
     if (val > 0) {
       existingModal.amountIn = val;
+      existingModal.cashier = actorName;
+      existingModal.createdById = AppState.currentUser.id;
+      existingModal.createdByName = actorName;
     } else {
       AppState.transactions = AppState.transactions.filter(t => t.id !== existingModal.id);
     }
   } else if (val > 0) {
     AppState.transactions.unshift({
       id: `tx-modal-${Date.now()}`,
+      branchId: AppState.activeBranchId,
+      branchCode: brObj ? brObj.code : null,
+      branchName: brObj ? brObj.name : null,
       time: '08:00',
       date: targetDate,
       receiptNo: 'MODAL-01',
@@ -1057,26 +2494,28 @@ function handleSaveModalAwal(event) {
       isModal: true,
       amountIn: val,
       amountOut: 0,
-      verified: true,
+      verified: mgr,
+      verifiedBy: mgr ? actorName : null,
       shift: AppState.shift,
-      cashier: AppState.cashier
+      cashier: actorName,
+      createdById: AppState.currentUser.id,
+      createdByName: actorName
     });
   }
 
   saveTransactionsToStorage();
-  saveSettingsToStorage();
+  if (mgr) saveSettingsToStorage();
   closeModal('modalAwalDialog');
 
-  // Simpan ke SQL MariaDB jika online
   if (API_CONFIG.isOnline) {
-    fetch(`${API_CONFIG.baseUrl}/transactions/set-modal-awal`, {
+    await apiFetch('/transactions/set-modal-awal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        branchId: AppState.activeBranchId,
         date: targetDate,
         amount: val,
         shift: AppState.shift,
-        cashier: AppState.cashier
+        cashier: actorName
       })
     }).catch(e => console.warn('Gagal simpan modal awal ke SQL:', e));
   }
@@ -1085,6 +2524,7 @@ function handleSaveModalAwal(event) {
     AppState.selectedDate = targetDate;
     const filterDateInput = document.getElementById('filterDateInput');
     if (filterDateInput) filterDateInput.value = targetDate;
+    await loadDenominationsFromSql(targetDate);
   }
 
   renderAll();
@@ -1105,47 +2545,25 @@ function populateCategoryDropdowns() {
 }
 
 function populatePembuatLaporanDropdowns() {
-  const headerSelect = document.getElementById('headerPembuatLaporanSelect');
   const setCashierSelect = document.getElementById('setCashierName');
-  const names = (AppState.pembuatLaporanList && AppState.pembuatLaporanList.length)
-    ? AppState.pembuatLaporanList
-    : DEFAULT_PEMBUAT_LAPORAN_LIST;
-
-  const optionsHtml = names.map(name => 
-    `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
-  ).join('');
-
-  if (headerSelect) {
-    headerSelect.innerHTML = optionsHtml;
-    headerSelect.value = AppState.cashier;
-  }
+  const branchUsers = AppState.users.filter(u =>
+    u.isActive !== false && u.role !== 'super_admin' && (!AppState.activeBranchId || AppState.activeBranchId === 'all' || u.branchId === AppState.activeBranchId)
+  );
+  const namesFromUsers = branchUsers.map(u => u.fullName);
+  const names = namesFromUsers.length > 0
+    ? namesFromUsers
+    : ((AppState.pembuatLaporanList && AppState.pembuatLaporanList.length) ? AppState.pembuatLaporanList : DEFAULT_PEMBUAT_LAPORAN_LIST);
 
   if (setCashierSelect) {
-    setCashierSelect.innerHTML = optionsHtml;
-    setCashierSelect.value = AppState.cashier;
+    setCashierSelect.innerHTML = names.map(name => 
+      `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`
+    ).join('');
+    setCashierSelect.value = AppState.shopProfile.cashierName || names[0];
   }
-}
-
-function changePembuatLaporan(selectedName) {
-  if (!selectedName) return;
-  AppState.cashier = selectedName;
-  AppState.shopProfile.cashierName = selectedName;
-  saveSettingsToStorage();
-  
-  const headerSelect = document.getElementById('headerPembuatLaporanSelect');
-  if (headerSelect && headerSelect.value !== selectedName) {
-    headerSelect.value = selectedName;
-  }
-  const setCashierSelect = document.getElementById('setCashierName');
-  if (setCashierSelect && setCashierSelect.value !== selectedName) {
-    setCashierSelect.value = selectedName;
-  }
-
-  renderHeaderMetadata();
-  showToast(`Pembuat Laporan aktif diubah menjadi: ${selectedName}`, 'info');
 }
 
 function openAddExpenseModal() {
+  if (!requireSpecificBranch('mencatat pengeluaran kas kecil')) return;
   AppState.editingTransactionId = null;
   document.getElementById('txExpDateInput').value = AppState.selectedDate;
   
@@ -1180,8 +2598,8 @@ function handleSaveExpense(event) {
     return;
   }
 
-  // SOP-FIN-01: Batas Maksimal < Rp 250.000
-  if (rawAmount >= AppState.shopProfile.pettyCashLimit) {
+  const pettyLimit = Number(AppState.shopProfile.pettyCashLimit) || 250000;
+  if (rawAmount >= pettyLimit) {
     openSopLimitAlertModal({
       amount: rawAmount,
       type: 'expense',
@@ -1191,7 +2609,7 @@ function handleSaveExpense(event) {
       description,
       category,
       isCash: true,
-      verified: true
+      verified: false
     });
     return;
   }
@@ -1202,53 +2620,76 @@ function handleSaveExpense(event) {
     receiptNo,
     description,
     category,
-    amount: rawAmount
+    amount: rawAmount,
+    isCash: true
   });
 }
 
-function commitExpenseTransaction(data) {
+async function commitExpenseTransaction(data) {
+  if (!AppState.currentUser || !requireSpecificBranch('mencatat pengeluaran')) return;
+  const mgr = isManager();
+  const actorName = getActiveOperatorName();
+  const brObj = getActiveBranchObj();
+  const isVerified = data.verified !== undefined ? Boolean(data.verified) : mgr;
+  const verifiedBy = isVerified ? (data.verifiedBy || actorName) : null;
+
   const txData = {
     id: `tx-exp-${Date.now()}`,
+    branchId: AppState.activeBranchId,
+    branchCode: brObj ? brObj.code : null,
+    branchName: brObj ? brObj.name : null,
     time: data.time || '00:00',
     date: data.date,
     receiptNo: data.receiptNo || 'STR-00',
     description: data.description,
     category: data.category,
-    channel: 'Tunai',
+    channel: data.channel || (data.isCash === false ? 'Transfer' : 'Tunai'),
     type: 'expense',
-    isCash: true,
+    isCash: data.isCash !== undefined ? Boolean(data.isCash) : true,
     isModal: false,
     amountIn: 0,
     amountOut: data.amount,
-    verified: true,
+    verified: isVerified,
+    verifiedBy,
     shift: AppState.shift,
-    cashier: AppState.cashier
+    cashier: actorName,
+    createdById: AppState.currentUser.id,
+    createdByName: actorName
   };
 
   AppState.transactions.push(txData);
   saveTransactionsToStorage();
   closeModal('expenseModal');
 
-  // Simpan ke SQL MariaDB jika online
   if (API_CONFIG.isOnline) {
-    fetch(`${API_CONFIG.baseUrl}/transactions`, {
+    const apiPayload = { ...txData };
+    if (data.supervisorPin) apiPayload.supervisorPin = data.supervisorPin;
+    const res = await apiFetch('/transactions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(txData)
-    }).catch(e => console.warn('Gagal simpan pengeluaran ke SQL:', e));
+      body: JSON.stringify(apiPayload)
+    }).catch(e => ({ ok: false, data: { message: e.message } }));
+    if (!res.ok) {
+      showToast('Gagal simpan pengeluaran ke SQL: ' + (res.data?.message || 'Error'), 'warning');
+    }
   }
 
   if (AppState.periodMode === 'day' && AppState.selectedDate !== data.date) {
     AppState.selectedDate = data.date;
     const filterDateInput = document.getElementById('filterDateInput');
     if (filterDateInput) filterDateInput.value = data.date;
+    await loadDenominationsFromSql(data.date);
   }
 
   renderAll();
   showToast(`Pengeluaran kas kecil [${formatIndonesianShortDate(data.date)}] berhasil dicatat!`, 'success');
 }
 
-function deleteTransaction(id) {
+async function deleteTransaction(id) {
+  if (!isManager()) {
+    showToast('Akses ditolak: hanya Supervisor / Super Admin yang dapat menghapus transaksi.', 'warning');
+    return;
+  }
+
   const tx = AppState.transactions.find(t => t.id === id);
   if (!tx) return;
 
@@ -1257,7 +2698,7 @@ function deleteTransaction(id) {
     saveTransactionsToStorage();
 
     if (API_CONFIG.isOnline) {
-      fetch(`${API_CONFIG.baseUrl}/transactions/${id}`, {
+      await apiFetch(`/transactions/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       }).catch(e => console.warn('Gagal hapus transaksi dari SQL:', e));
     }
@@ -1267,29 +2708,65 @@ function deleteTransaction(id) {
   }
 }
 
-function clearAllTransactions() {
-  if (confirm('Yakin ingin mengosongkan/menghapus seluruh data transaksi? Semua mutasi kas akan dihapus dan kembali ke 0.')) {
-    AppState.transactions = [];
+async function clearAllTransactions() {
+  if (!isManager()) {
+    showToast('Akses ditolak: hanya Supervisor / Super Admin yang dapat mengosongkan transaksi.', 'warning');
+    return;
+  }
+
+  const label = isAllBranchesMode() ? 'SELURUH CABANG' : `cabang ${getBranchLabelById(AppState.activeBranchId)}`;
+  if (confirm(`Yakin ingin mengosongkan data transaksi untuk ${label}? Semua mutasi kas terkait akan dihapus dan kembali ke 0.`)) {
+    if (isAllBranchesMode()) {
+      AppState.transactions = [];
+    } else {
+      AppState.transactions = AppState.transactions.filter(tx => (tx.branchId || DEFAULT_BRANCH_ID) !== AppState.activeBranchId);
+    }
     AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA };
     AppState.modalAwal = 0;
     saveTransactionsToStorage();
     saveDenominationsToStorage();
+
+    if (API_CONFIG.isOnline) {
+      const brParam = encodeURIComponent(AppState.activeBranchId || DEFAULT_BRANCH_ID);
+      await apiFetch(`/transactions?branchId=${brParam}`, { method: 'DELETE' })
+        .catch(e => console.warn('Gagal mengosongkan SQL:', e));
+    }
+
     renderAll();
-    showToast('Seluruh data transaksi telah dikosongkan.', 'info');
+    showToast(`Data transaksi ${label} telah dikosongkan.`, 'info');
   }
 }
 
-function toggleVerifyTransaction(id) {
+async function toggleVerifyTransaction(id) {
+  if (!isManager()) {
+    showToast('Paraf verifikasi hanya dapat diberikan oleh Supervisor / Super Admin.', 'warning');
+    return;
+  }
+
   const tx = AppState.transactions.find(t => t.id === id);
   if (!tx) return;
 
   tx.verified = !tx.verified;
+  tx.verifiedBy = tx.verified ? getActiveOperatorName() : null;
   saveTransactionsToStorage();
+
+  if (API_CONFIG.isOnline) {
+    await apiFetch(`/transactions/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ verified: tx.verified })
+    }).catch(e => console.warn('Gagal update paraf ke SQL:', e));
+  }
+
   renderAll();
   showToast(`Status verifikasi: ${tx.verified ? 'Terverifikasi (Paraf ✓)' : 'Batal Verifikasi'}`, 'info');
 }
 
 function openEditTransactionModal(id) {
+  if (!isManager()) {
+    showToast('Akses ditolak: hanya Supervisor / Super Admin yang dapat mengedit transaksi.', 'warning');
+    return;
+  }
+
   const tx = AppState.transactions.find(t => t.id === id);
   if (!tx) return;
 
@@ -1302,8 +2779,10 @@ function openEditTransactionModal(id) {
   openModal('editTransactionModal');
 }
 
-function handleSaveEditTransaction(event) {
+async function handleSaveEditTransaction(event) {
   event.preventDefault();
+  if (!isManager()) return;
+
   const id = document.getElementById('editTxId').value;
   const tx = AppState.transactions.find(t => t.id === id);
   if (!tx) return;
@@ -1317,8 +2796,22 @@ function handleSaveEditTransaction(event) {
   } else {
     tx.amountOut = val;
   }
+  tx.updatedBy = getActiveOperatorName();
 
   saveTransactionsToStorage();
+
+  if (API_CONFIG.isOnline) {
+    await apiFetch(`/transactions/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        receiptNo: tx.receiptNo,
+        description: tx.description,
+        amountIn: tx.amountIn,
+        amountOut: tx.amountOut
+      })
+    }).catch(e => console.warn('Gagal update transaksi ke SQL:', e));
+  }
+
   closeModal('editTransactionModal');
   renderAll();
   showToast('Perubahan transaksi disimpan!', 'success');
@@ -1335,6 +2828,7 @@ function openSopLimitAlertModal(txPayload) {
   document.getElementById('sopAlertAmount').textContent = formatRupiah(txPayload.amount);
   document.getElementById('sopSupervisorPinInput').value = '';
   document.getElementById('sopPinErrorMsg').classList.add('hidden');
+  applyRolePermissions();
   openModal('sopLimitAlertModal');
 }
 
@@ -1350,22 +2844,63 @@ function handleSopRedirectToPo() {
   pendingSopTransaction = null;
 }
 
-function handleSopOverrideWithPin() {
+function handleSopDirectSupervisorApprove() {
+  if (!pendingSopTransaction || !isManager()) return;
+  pendingSopTransaction.description = `[Otorisasi Supervisor: ${getActiveOperatorName()}] ${pendingSopTransaction.description}`;
+  pendingSopTransaction.verified = true;
+  pendingSopTransaction.verifiedBy = getActiveOperatorName();
+  commitExpenseTransaction(pendingSopTransaction);
+  closeModal('sopLimitAlertModal');
+  closeModal('expenseModal');
+  showToast('Pengeluaran disetujui langsung oleh Supervisor / Super Admin.', 'warning');
+  pendingSopTransaction = null;
+}
+
+async function handleSopOverrideWithPin() {
   if (!pendingSopTransaction) return;
   const pinInput = document.getElementById('sopSupervisorPinInput').value.trim();
   const errorMsg = document.getElementById('sopPinErrorMsg');
 
-  if (pinInput !== AppState.shopProfile.supervisorPin) {
+  let authorized = false;
+  let supervisorName = AppState.supervisor;
+
+  if (API_CONFIG.isOnline) {
+    const res = await apiFetch('/auth/verify-supervisor', {
+      method: 'POST',
+      body: JSON.stringify({ branchId: AppState.activeBranchId, pin: pinInput })
+    });
+    if (res.ok && res.data && res.data.authorized) {
+      authorized = true;
+      supervisorName = res.data.supervisorName || supervisorName;
+    }
+  } else {
+    const users = loadLocalUsersStore();
+    const matchedSup = users.find(u =>
+      u.isActive !== false && u.pinCode === pinInput &&
+      (u.role === 'super_admin' || ((u.role === 'supervisor' || u.role === 'owner') && u.branchId === AppState.activeBranchId))
+    );
+    if (matchedSup) {
+      authorized = true;
+      supervisorName = matchedSup.fullName;
+    } else if (pinInput && pinInput === AppState.shopProfile.supervisorPin) {
+      authorized = true;
+    }
+  }
+
+  if (!authorized) {
     errorMsg.classList.remove('hidden');
     return;
   }
 
   errorMsg.classList.add('hidden');
-  pendingSopTransaction.description = `[Otorisasi Supervisor] ${pendingSopTransaction.description}`;
+  pendingSopTransaction.description = `[Otorisasi Supervisor: ${supervisorName}] ${pendingSopTransaction.description}`;
+  pendingSopTransaction.verified = true;
+  pendingSopTransaction.verifiedBy = supervisorName;
+  pendingSopTransaction.supervisorPin = pinInput;
   commitExpenseTransaction(pendingSopTransaction);
   closeModal('sopLimitAlertModal');
   closeModal('expenseModal');
-  showToast('Pengeluaran disetujui melalui Otorisasi Supervisor.', 'warning');
+  showToast(`Pengeluaran disetujui oleh Supervisor (${supervisorName}).`, 'warning');
   pendingSopTransaction = null;
 }
 
@@ -1374,13 +2909,11 @@ function handleSopOverrideWithPin() {
 // ==============================================================================
 
 function openCashCalculatorModal() {
+  if (!requireSpecificBranch('menghitung fisik uang laci')) return;
   for (const key in AppState.denominations) {
     const input = document.getElementById(`denom_${key}`);
-    if (input) {
-      input.value = AppState.denominations[key] || 0;
-    }
+    if (input) input.value = AppState.denominations[key] || 0;
   }
-
   calculateDenominationsLive();
   openModal('cashCalculatorModal');
 }
@@ -1430,6 +2963,7 @@ function getDenominationValue(key) {
 }
 
 function saveDenominationsModal() {
+  if (!requireSpecificBranch('menyimpan hitungan fisik laci')) return;
   const keys = ['k100k', 'k50k', 'k20k', 'k10k', 'k5k', 'k2k', 'k1k', 'c1000', 'c500', 'c200', 'c100'];
   keys.forEach(key => {
     const input = document.getElementById(`denom_${key}`);
@@ -1477,7 +3011,7 @@ function addExpenseChip(amount) {
 // DATE & PERIOD NAVIGATION CONTROLS
 // ==============================================================================
 
-function setPeriodMode(mode) {
+async function setPeriodMode(mode) {
   AppState.periodMode = mode;
   const dayControls = document.getElementById('dayNavControls');
   const rangeControls = document.getElementById('rangeNavControls');
@@ -1495,34 +3029,47 @@ function setPeriodMode(mode) {
     btnDay.className = 'px-3 py-1.5 rounded-lg text-slate-500 hover:text-slate-900 transition';
     btnRange.className = 'px-3 py-1.5 rounded-lg bg-white font-bold text-slate-900 shadow-sm transition';
   }
-  renderAll();
+  if (API_CONFIG.isOnline && isAllBranchesMode()) await loadDataFromSql();
+  else renderAll();
 }
 
-function handleDateChange(newDate) {
+async function handleDateChange(newDate) {
   if (!newDate) return;
   AppState.selectedDate = newDate;
-  renderAll();
+  if (API_CONFIG.isOnline && isAllBranchesMode()) await loadDataFromSql();
+  else {
+    await loadDenominationsFromSql(newDate);
+    renderAll();
+  }
 }
 
-function navigateDate(days) {
-  const current = new Date(AppState.selectedDate);
-  current.setDate(current.getDate() + days);
-  const formatted = current.toISOString().split('T')[0];
+async function navigateDate(days) {
+  const parts = AppState.selectedDate.split('-').map(Number);
+  const current = new Date(parts[0], parts[1] - 1, parts[2] + days);
+  const formatted = `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`;
   AppState.selectedDate = formatted;
   document.getElementById('filterDateInput').value = formatted;
-  renderAll();
+  if (API_CONFIG.isOnline && isAllBranchesMode()) await loadDataFromSql();
+  else {
+    await loadDenominationsFromSql(formatted);
+    renderAll();
+  }
 }
 
-function setTodayDate() {
+async function setTodayDate() {
   const todayStr = getSystemTodayString();
   AppState.selectedDate = todayStr;
   const filterDateInput = document.getElementById('filterDateInput');
   if (filterDateInput) filterDateInput.value = todayStr;
-  renderAll();
+  if (API_CONFIG.isOnline && isAllBranchesMode()) await loadDataFromSql();
+  else {
+    await loadDenominationsFromSql(todayStr);
+    renderAll();
+  }
   showToast(`Buku Kas ditampilkan untuk Hari Ini (${formatIndonesianDate(todayStr)})`, 'info');
 }
 
-function applyDateRange() {
+async function applyDateRange() {
   const start = document.getElementById('rangeStartDateInput').value;
   const end = document.getElementById('rangeEndDateInput').value;
   if (!start || !end) {
@@ -1535,7 +3082,8 @@ function applyDateRange() {
   }
   AppState.rangeStartDate = start;
   AppState.rangeEndDate = end;
-  renderAll();
+  if (API_CONFIG.isOnline && isAllBranchesMode()) await loadDataFromSql();
+  else renderAll();
 }
 
 // ==============================================================================
@@ -1572,12 +3120,14 @@ function printSopFormA4() {
   for (let i = 0; i < maxRows; i++) {
     const tx = transactions[i];
     if (tx) {
+      const actor = tx.createdByName || tx.cashier || '';
+      const brTag = isAllBranchesMode() && tx.branchCode ? `[${tx.branchCode}] ` : '';
       tableRowsHtml += `
         <tr>
           <td style="text-align:center; padding: 4px; border: 1px solid #334155; font-size: 8.5pt;">${i + 1}</td>
-          <td style="text-align:center; padding: 4px; border: 1px solid #334155; font-size: 8.5pt;">${tx.time || '-'}</td>
+          <td style="text-align:center; padding: 4px; border: 1px solid #334155; font-size: 8.5pt;">${escapeHtml(tx.time || '-')}</td>
           <td style="padding: 4px 6px; border: 1px solid #334155; font-size: 8.5pt; font-weight: bold;">${escapeHtml(tx.receiptNo || '-')}</td>
-          <td style="padding: 4px 6px; border: 1px solid #334155; font-size: 8.5pt;">${escapeHtml(tx.description)}</td>
+          <td style="padding: 4px 6px; border: 1px solid #334155; font-size: 8.5pt;">${escapeHtml(brTag + tx.description)}${actor ? ` <span style="color:#475569; font-size:7pt;">(${escapeHtml(actor)})</span>` : ''}</td>
           <td style="padding: 4px 6px; border: 1px solid #334155; font-size: 8.5pt;">${escapeHtml(tx.category)}</td>
           <td style="text-align:right; padding: 4px 6px; border: 1px solid #334155; font-size: 8.5pt; font-weight: bold;">${tx.amountIn > 0 ? formatNumberOnly(tx.amountIn) : '-'}</td>
           <td style="text-align:right; padding: 4px 6px; border: 1px solid #334155; font-size: 8.5pt; font-weight: bold;">${tx.amountOut > 0 ? formatNumberOnly(tx.amountOut) : '-'}</td>
@@ -1602,30 +3152,29 @@ function printSopFormA4() {
 
   const dateParts = AppState.selectedDate.split('-');
   const displayFormattedDate = `${dateParts[2]} / ${dateParts[1]} / ${dateParts[0]}`;
+  const activeOperator = getActiveOperatorName();
+  const branchTitle = isAllBranchesMode() ? 'SNAPRINT PUSAT (SEMUA CABANG)' : (getActiveBranchObj()?.name || AppState.shopProfile.name);
 
   const a4Container = document.getElementById('printA4Document');
   a4Container.innerHTML = `
     <div style="font-family: Arial, sans-serif; color: #000; width: 100%; max-width: 200mm; margin: 0 auto; line-height: 1.25;">
-      
-      <!-- HEADER -->
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 8px;">
         <tr>
           <td style="vertical-align: top;">
-            <div style="font-size: 16pt; font-weight: 900; letter-spacing: -0.5px;">SNAPRINT GWISATA</div>
+            <div style="font-size: 16pt; font-weight: 900; letter-spacing: -0.5px;">${escapeHtml(branchTitle)}</div>
             <div style="font-size: 7.5pt; font-weight: bold; color: #334155; margin-top: 2px;">
-              DIGITAL PRINTING, OFFSET & ADVERTISING • BUKU KAS HARIAN TUNAI
+              ${escapeHtml(AppState.shopProfile.tagline)} • BUKU KAS HARIAN TUNAI
             </div>
           </td>
           <td style="vertical-align: top; text-align: right;">
             <div style="background: #0f172a; color: #fff; padding: 4px 10px; border-radius: 4px; display: inline-block; text-align: right;">
               <div style="font-size: 9pt; font-weight: 800;">FORMULIR KAS KECIL</div>
-              <div style="font-size: 7pt;">Batas Max: Rp 250.000 / Transaksi</div>
+              <div style="font-size: 7pt;">Batas Max: Rp ${formatNumberOnly(AppState.shopProfile.pettyCashLimit)} / Transaksi</div>
             </div>
           </td>
         </tr>
       </table>
 
-      <!-- METADATA 4-COL BOX -->
       <table style="width: 100%; border-collapse: collapse; border: 1px solid #334155; margin-bottom: 8px; font-size: 8pt; background: #fafafa;">
         <tr>
           <td style="padding: 6px; border: 1px solid #334155; width: 25%;">
@@ -1634,7 +3183,7 @@ function printSopFormA4() {
           </td>
           <td style="padding: 6px; border: 1px solid #334155; width: 25%;">
             <div style="font-size: 6.5pt; font-weight: bold; color: #475569;">PEMBUAT LAPORAN / KASIR</div>
-            <div style="font-size: 8.5pt; font-weight: bold; margin-top: 2px;">[ ${escapeHtml(AppState.cashier)} ]</div>
+            <div style="font-size: 8.5pt; font-weight: bold; margin-top: 2px;">[ ${escapeHtml(activeOperator)} ]</div>
           </td>
           <td style="padding: 6px; border: 1px solid #334155; width: 25%;">
             <div style="font-size: 6.5pt; font-weight: bold; color: #475569;">SHIFT / JAM KERJA</div>
@@ -1647,12 +3196,10 @@ function printSopFormA4() {
         </tr>
       </table>
 
-      <!-- ATURAN TRANSAKSI KASIR -->
       <div style="border: 1px solid #64748b; border-left: 3px solid #0284c7; background: #f0f9ff; padding: 5px 8px; font-size: 7pt; margin-bottom: 8px; line-height: 1.3;">
-        <strong>Aturan Transaksi Kasir:</strong> Seluruh pemasukan tunai wajib dicatat beserta nomor nota resmi. Pengeluaran tunai langsung dibatasi maksimal <strong>Rp 250.000 per nota</strong> untuk kebutuhan operasional kecil. Belanja di atas Rp 250.000 wajib melalui pengajuan PO di sistem utama.
+        <strong>Aturan Transaksi Kasir:</strong> Seluruh pemasukan tunai wajib dicatat beserta nomor nota resmi. Pengeluaran tunai langsung dibatasi maksimal <strong>Rp ${formatNumberOnly(AppState.shopProfile.pettyCashLimit)} per nota</strong> untuk kebutuhan operasional kecil. Belanja di atas Rp ${formatNumberOnly(AppState.shopProfile.pettyCashLimit)} wajib melalui pengajuan PO di sistem utama.
       </div>
 
-      <!-- TABEL TRANSAKSI MUTASI -->
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 8px;">
         <thead>
           <tr style="background: #f1f5f9;">
@@ -1679,10 +3226,8 @@ function printSopFormA4() {
         </tfoot>
       </table>
 
-      <!-- REKAPITULASI POSISI KAS & RINGKASAN PEMASUKAN -->
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 8px;">
         <tr>
-          <!-- LEFT: REKAPITULASI POSISI KAS LACI -->
           <td style="width: 55%; vertical-align: top; padding-right: 6px;">
             <div style="border: 1px solid #334155; border-radius: 3px; padding: 8px;">
               <div style="font-size: 8pt; font-weight: 800; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-bottom: 6px;">
@@ -1715,7 +3260,6 @@ function printSopFormA4() {
                 </tr>
               </table>
 
-              <!-- Non-Cash Pemasukan Summary Box (Ringkas) -->
               <div style="margin-top: 6px; padding-top: 4px; border-top: 1px dotted #94a3b8; font-size: 7pt; color: #334155;">
                 <strong>Ringkasan Total Pemasukan Hari Ini:</strong><br>
                 • Tunai: Rp ${formatNumberOnly(summary.totalPemasukanTunai)} | • QRIS: Rp ${formatNumberOnly(summary.totalPemasukanQris)} | • Transfer: Rp ${formatNumberOnly(summary.totalPemasukanTransfer)}<br>
@@ -1724,11 +3268,10 @@ function printSopFormA4() {
             </div>
           </td>
 
-          <!-- RIGHT: LEMBAR PENGESAHAN & VERIFIKASI -->
           <td style="width: 45%; vertical-align: top; padding-left: 6px;">
             <div style="border: 1px solid #334155; border-radius: 3px; padding: 8px;">
               <div style="font-size: 8pt; font-weight: 800; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; margin-bottom: 8px;">
-                LEMBAR PENGESAHAN & VERIFIKASI
+                LEMBAR PENGESAHAN &amp; VERIFIKASI
               </div>
               <table style="width: 100%; text-align: center; font-size: 7.5pt;">
                 <tr>
@@ -1737,7 +3280,7 @@ function printSopFormA4() {
                 </tr>
                 <tr>
                   <td style="height: 48px; vertical-align: bottom;">
-                    <div>( ${escapeHtml(AppState.cashier)} )</div>
+                    <div>( ${escapeHtml(activeOperator)} )</div>
                     <div style="font-size: 6.5pt; color: #475569;">Tgl: ${displayFormattedDate}</div>
                   </td>
                   <td style="height: 48px; vertical-align: bottom;">
@@ -1754,14 +3297,12 @@ function printSopFormA4() {
         </tr>
       </table>
 
-      <!-- FOOTER -->
       <table style="width: 100%; border-top: 1px solid #94a3b8; padding-top: 4px; font-size: 6.5pt; color: #475569;">
         <tr>
-          <td>Snaprint Gwisata • Sistem Kontrol Kas Harian</td>
+          <td>${escapeHtml(branchTitle)} • Sistem Kontrol Kas Multi-Cabang</td>
           <td style="text-align: right;">Dokumen: SOP-FIN-01 • Halaman 1 dari 2</td>
         </tr>
       </table>
-
     </div>
   `;
 
@@ -1772,21 +3313,22 @@ function printSopFormA4() {
 
 function printThermalReceipt() {
   const summary = calculateCashSummary();
+  const activeOperator = getActiveOperatorName();
+  const branchTitle = isAllBranchesMode() ? 'SNAPRINT PUSAT' : (getActiveBranchObj()?.name || AppState.shopProfile.name);
 
   const receiptContainer = document.getElementById('printThermalReceipt');
   receiptContainer.innerHTML = `
     <div style="text-align: center; margin-bottom: 6px;">
-      <div style="font-weight: 900; font-size: 11pt;">${escapeHtml(AppState.shopProfile.name)}</div>
+      <div style="font-weight: 900; font-size: 11pt;">${escapeHtml(branchTitle)}</div>
       <div style="font-size: 8pt;">${escapeHtml(AppState.shopProfile.tagline)}</div>
       <div style="font-size: 7.5pt;">${escapeHtml(AppState.shopProfile.address)}</div>
       <div class="thermal-divider"></div>
-      <div style="font-size: 8.5pt; font-weight: bold;">TOTAL PEMASUKAN & POSISI KAS</div>
+      <div style="font-size: 8.5pt; font-weight: bold;">TOTAL PEMASUKAN &amp; POSISI KAS</div>
       <div style="font-size: 7.5pt;">${formatIndonesianDate(AppState.selectedDate)} • ${escapeHtml(AppState.shift)}</div>
-      <div style="font-size: 7.5pt;">Pembuat: ${escapeHtml(AppState.cashier)} | Spv: ${escapeHtml(AppState.supervisor)}</div>
+      <div style="font-size: 7.5pt;">Pembuat: ${escapeHtml(activeOperator)} | Spv: ${escapeHtml(AppState.supervisor)}</div>
       <div class="thermal-divider"></div>
     </div>
 
-    <!-- TOTAL PEMASUKAN HARI INI -->
     <div style="font-size: 8.5pt; line-height: 1.5;">
       <div style="font-weight: bold; margin-bottom: 3px;">TOTAL PEMASUKAN HARI INI:</div>
       <div style="display: flex; justify-content: space-between;">
@@ -1809,7 +3351,6 @@ function printThermalReceipt() {
 
     <div class="thermal-double-divider"></div>
 
-    <!-- REKAPITULASI KAS LACI -->
     <div style="font-size: 8.5pt; line-height: 1.5;">
       <div style="font-weight: bold; margin-bottom: 3px;">KAS TUNAI LACI:</div>
       <div style="display: flex; justify-content: space-between;">
@@ -1859,11 +3400,14 @@ function printThermalReceipt() {
 function exportToExcel() {
   const transactions = getFilteredTransactions();
   const summary = calculateCashSummary();
+  const activeOperator = getActiveOperatorName();
+  const branchTitle = isAllBranchesMode() ? 'SEMUA CABANG' : getBranchLabelById(AppState.activeBranchId);
 
   let csvContent = '\uFEFF';
-  csvContent += `SNAPRINT GWISATA - BUKU KAS HARIAN TUNAI (SOP-FIN-01)\n`;
+  csvContent += `SNAPRINT MULTI-CABANG - BUKU KAS HARIAN TUNAI (SOP-FIN-01)\n`;
+  csvContent += `Cabang:;${branchTitle}\n`;
   csvContent += `Tanggal:;${AppState.selectedDate}\n`;
-  csvContent += `Kasir:;${AppState.cashier}\n`;
+  csvContent += `Pembuat Laporan:;${activeOperator}\n`;
   csvContent += `Shift:;${AppState.shift}\n\n`;
 
   csvContent += `RINGKASAN TOTAL PEMASUKAN HARI INI\n`;
@@ -1881,17 +3425,20 @@ function exportToExcel() {
   csvContent += `G. Selisih:;${summary.selisihKasir} (${summary.statusSelisih})\n\n`;
 
   csvContent += `TABEL TRANSAKSI MUTASI\n`;
-  csvContent += `NO;WAKTU;NO. BUKTI;KETERANGAN;CHANNEL;KATEGORI;MASUK (RP);KELUAR (RP);PARAF\n`;
+  csvContent += `NO;CABANG;WAKTU;NO. BUKTI;KETERANGAN;CHANNEL;KATEGORI;MASUK (RP);KELUAR (RP);PELAKU;PARAF;VERIFIKATOR\n`;
 
   transactions.forEach((tx, idx) => {
-    csvContent += `${idx + 1};"${tx.time || ''}";"${tx.receiptNo || ''}";"${tx.description.replace(/"/g, '""')}";"${getTransactionChannel(tx)}";"${tx.category}";${tx.amountIn || 0};${tx.amountOut || 0};"${tx.verified ? 'Verifikasi' : 'Belum'}"\n`;
+    const actor = tx.createdByName || tx.cashier || '';
+    const verBy = tx.verifiedBy || '';
+    const brCode = tx.branchCode || tx.branchId || '';
+    csvContent += `${idx + 1};"${brCode}";"${tx.time || ''}";"${tx.receiptNo || ''}";"${(tx.description || '').replace(/"/g, '""')}";"${getTransactionChannel(tx)}";"${tx.category}";${tx.amountIn || 0};${tx.amountOut || 0};"${actor}";"${tx.verified ? 'Verifikasi' : 'Menunggu'}";"${verBy}"\n`;
   });
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `Buku_Kas_Snaprint_${AppState.selectedDate}.csv`);
+  link.setAttribute('download', `Buku_Kas_${AppState.activeBranchId}_${AppState.selectedDate}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -1899,27 +3446,41 @@ function exportToExcel() {
 }
 
 function exportBackupJSON() {
+  if (!isManager()) {
+    showToast('Ekspor cadangan JSON khusus Supervisor / Super Admin.', 'warning');
+    return;
+  }
   const payload = {
-    appName: 'SNAPRINT_GWISATA_CASH_SYSTEM',
-    version: '2026.10',
+    appName: 'SNAPRINT_MULTIBRANCH_CASH_SYSTEM',
+    version: '2026.12-multibranch',
     exportDate: new Date().toISOString(),
+    branchId: AppState.activeBranchId,
+    branches: AppState.branches,
     shopProfile: AppState.shopProfile,
     expenseCategories: AppState.expenseCategories,
     incomeCategories: AppState.incomeCategories,
     denominations: AppState.denominations,
-    transactions: AppState.transactions
+    transactions: isAllBranchesMode()
+      ? AppState.transactions
+      : AppState.transactions.filter(t => (t.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId)
   };
 
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `Backup_Kas_Snaprint_${new Date().toISOString().split('T')[0]}.json`;
+  link.download = `Backup_Kas_${AppState.activeBranchId}_${new Date().toISOString().split('T')[0]}.json`;
   link.click();
   showToast('Cadangan database JSON berhasil diekspor!', 'success');
 }
 
 function importBackupJSON(fileInput) {
+  if (!isManager()) {
+    showToast('Pemulihan cadangan JSON khusus Supervisor / Super Admin.', 'warning');
+    return;
+  }
+  if (!requireSpecificBranch('memulihkan cadangan JSON')) return;
+
   const file = fileInput.files[0];
   if (!file) return;
 
@@ -1928,8 +3489,14 @@ function importBackupJSON(fileInput) {
     try {
       const data = JSON.parse(e.target.result);
       if (data.transactions && Array.isArray(data.transactions)) {
-        AppState.transactions = data.transactions;
-        if (data.shopProfile) AppState.shopProfile = data.shopProfile;
+        const imported = data.transactions.map(t => ({
+          ...t,
+          branchId: AppState.activeBranchId
+        }));
+        const otherBranchTx = AppState.transactions.filter(t => (t.branchId || DEFAULT_BRANCH_ID) !== AppState.activeBranchId);
+        AppState.transactions = [...otherBranchTx, ...imported];
+
+        if (data.shopProfile) AppState.shopProfile = { ...AppState.shopProfile, ...data.shopProfile, id: AppState.activeBranchId };
         if (data.denominations) AppState.denominations = data.denominations;
         if (data.expenseCategories) AppState.expenseCategories = data.expenseCategories;
         if (data.incomeCategories) AppState.incomeCategories = data.incomeCategories;
@@ -1939,8 +3506,12 @@ function importBackupJSON(fileInput) {
         saveDenominationsToStorage();
         saveCategoriesToStorage();
 
+        if (API_CONFIG.isOnline) {
+          syncLocalToSql();
+        }
+
         renderAll();
-        showToast('Database berhasil dipulihkan dari file JSON!', 'success');
+        showToast('Database cabang berhasil dipulihkan dari file JSON!', 'success');
         closeModal('settingsModal');
       } else {
         showToast('Format file JSON tidak valid.', 'error');
@@ -1953,49 +3524,62 @@ function importBackupJSON(fileInput) {
 }
 
 // ==============================================================================
-// SETTINGS & PROFILE MANAGEMENT
+// SETTINGS & PROFILE MANAGEMENT (PER CABANG)
 // ==============================================================================
 
 function openSettingsModal() {
+  if (!isManager()) {
+    showToast('Akses ditolak: pengaturan cabang khusus Supervisor / Super Admin.', 'warning');
+    return;
+  }
+  if (!requireSpecificBranch('membuka pengaturan cabang')) return;
+
+  populatePembuatLaporanDropdowns();
   document.getElementById('setStoreName').value = AppState.shopProfile.name;
   document.getElementById('setStoreTagline').value = AppState.shopProfile.tagline;
   document.getElementById('setStoreAddress').value = AppState.shopProfile.address;
   document.getElementById('setStorePhone').value = AppState.shopProfile.phone;
-  document.getElementById('setCashierName').value = AppState.cashier;
+  document.getElementById('setCashierName').value = AppState.shopProfile.cashierName || AppState.cashier;
   document.getElementById('setSupervisorName').value = AppState.supervisor;
   document.getElementById('setShiftName').value = AppState.shift;
   document.getElementById('setModalAwal').value = AppState.modalAwal;
   document.getElementById('setPettyLimit').value = AppState.shopProfile.pettyCashLimit;
-  document.getElementById('setSupervisorPin').value = AppState.shopProfile.supervisorPin;
+  document.getElementById('setSupervisorPin').value = AppState.shopProfile.supervisorPin || '';
 
   openModal('settingsModal');
 }
 
 function saveSettingsModal(event) {
   event.preventDefault();
+  if (!isManager() || !requireSpecificBranch('menyimpan pengaturan cabang')) return;
 
+  AppState.shopProfile.id = AppState.activeBranchId;
   AppState.shopProfile.name = document.getElementById('setStoreName').value.trim() || DEFAULT_SHOP_PROFILE.name;
   AppState.shopProfile.tagline = document.getElementById('setStoreTagline').value.trim();
   AppState.shopProfile.address = document.getElementById('setStoreAddress').value.trim();
   AppState.shopProfile.phone = document.getElementById('setStorePhone').value.trim();
   
-  AppState.cashier = document.getElementById('setCashierName').value.trim() || 'Aninditha Aisya Puteri';
-  AppState.supervisor = document.getElementById('setSupervisorName').value.trim() || 'Eki Dwi Saputra';
-  AppState.shopProfile.cashierName = AppState.cashier;
+  AppState.shopProfile.cashierName = document.getElementById('setCashierName').value.trim() || 'Aninditha Aisya Puteri';
+  AppState.supervisor = document.getElementById('setSupervisorName').value.trim() || 'Supervisor';
   AppState.shopProfile.supervisorName = AppState.supervisor;
-  AppState.shift = document.getElementById('setShiftName').value.trim() || 'Shift 1';
+  AppState.shift = document.getElementById('setShiftName').value.trim() || 'Shift 1 / Pagi - Sore';
+  AppState.shopProfile.shiftName = AppState.shift;
   AppState.modalAwal = Number(document.getElementById('setModalAwal').value) || 0;
   AppState.shopProfile.defaultModalAwal = AppState.modalAwal;
   AppState.shopProfile.pettyCashLimit = Number(document.getElementById('setPettyLimit').value) || 250000;
   AppState.shopProfile.supervisorPin = document.getElementById('setSupervisorPin').value.trim() || '2209';
 
-  const headerSelect = document.getElementById('headerPembuatLaporanSelect');
-  if (headerSelect) headerSelect.value = AppState.cashier;
+  const brIdx = AppState.branches.findIndex(b => b.id === AppState.activeBranchId);
+  if (brIdx !== -1) {
+    AppState.branches[brIdx] = { ...AppState.branches[brIdx], ...AppState.shopProfile };
+    saveLocalBranchesStore(AppState.branches);
+    populateBranchDropdowns();
+  }
 
   saveSettingsToStorage();
   closeModal('settingsModal');
   renderAll();
-  showToast('Pengaturan sistem berhasil disimpan!', 'success');
+  showToast('Pengaturan cabang berhasil disimpan!', 'success');
 }
 
 // ==============================================================================
@@ -2082,5 +3666,4 @@ function showToast(message, type = 'info') {
   }, 3500);
 }
 
-// Global bootstrap on window load
 window.addEventListener('DOMContentLoaded', initApp);

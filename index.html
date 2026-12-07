@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Saldo Tunai & Pemasukan Hari Ini - SNAPRINT GWISATA</title>
+  <title>Saldo Tunai & Pemasukan Hari Ini - SNAPRINT MULTI-CABANG</title>
   
   <!-- Favicon -->
   <link rel="icon" href="logo.jpg" type="image/jpeg">
@@ -40,73 +40,108 @@
 
   <!-- ================= TOP NAVIGATION / APP HEADER ================= -->
   <header class="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-sm no-print">
+    <!-- Row 1: Brand Title + Connection & User Session -->
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-      <div class="flex items-center justify-between h-16 sm:h-20">
+      <div class="flex flex-wrap items-center justify-between gap-2.5 py-2.5">
         
-        <!-- Brand & Store Profile -->
-        <div class="flex items-center space-x-3">
-          <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-xl overflow-hidden bg-slate-900 border border-slate-300 flex items-center justify-center shadow-inner flex-shrink-0">
+        <!-- Brand & Active Branch Title -->
+        <div class="flex items-center space-x-3 min-w-0">
+          <div class="w-10 h-10 sm:w-11 sm:h-11 rounded-xl overflow-hidden bg-slate-900 border border-slate-300 flex items-center justify-center shadow-inner flex-shrink-0">
             <img src="logo.jpg" alt="Logo Snaprint" class="w-full h-full object-cover" onerror="this.onerror=null; this.src='https://images.unsplash.com/photo-1562654501-a0ccc0fc3fb1?w=100&q=80';">
           </div>
-          <div>
-            <div class="flex items-center space-x-2">
-              <span id="storeHeaderName" class="font-extrabold text-base sm:text-lg text-slate-900 tracking-tight">SNAPRINT GWISATA</span>
-              <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-slate-900 text-white">SOP-FIN-01</span>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span id="storeHeaderName" class="font-extrabold text-sm sm:text-base lg:text-lg text-slate-900 tracking-tight break-words">SNAPRINT GWISATA</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-slate-900 text-white whitespace-nowrap flex-shrink-0">SOP-FIN-01</span>
             </div>
-            <p class="text-xs text-slate-500 hidden sm:block">Digital Printing, Offset & Advertising • Buku Kas Harian Tunai</p>
+            <p id="storeHeaderSubtitle" class="text-[11px] text-slate-500 truncate mt-0.5">Buku Kas Harian Tunai</p>
           </div>
         </div>
 
-        <!-- Shift & Operator Info & Header Actions -->
-        <div class="flex items-center space-x-2 sm:space-x-3">
+        <!-- SQL Status & Active User Session Pill -->
+        <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
           <!-- SQL Server Connection Badge -->
-          <div id="sqlStatusBadge" onclick="checkSqlStatus(true)" class="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200" title="Klik untuk cek status koneksi SQL Database">
-            <span id="sqlStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
+          <div id="sqlStatusBadge" onclick="checkSqlStatus(true)" class="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer shadow-xs bg-slate-100 text-slate-700 border-slate-200 hover:bg-slate-200 whitespace-nowrap flex-shrink-0" title="Klik untuk cek status koneksi SQL Database">
+            <span id="sqlStatusDot" class="w-2 h-2 rounded-full bg-slate-400 flex-shrink-0"></span>
             <span id="sqlStatusText" class="hidden sm:inline">SQL: Cek...</span>
             <span class="sm:hidden">SQL</span>
           </div>
 
-          <!-- Operator & Shift Pill -->
-          <div class="hidden lg:flex items-center space-x-2 bg-slate-100 py-1 px-2.5 rounded-xl border border-slate-200 text-xs text-slate-700">
-            <i class="fa-solid fa-user-pen text-sky-600"></i>
-            <div class="flex items-center space-x-1.5">
-              <span class="text-[11px] font-semibold text-slate-500 whitespace-nowrap">Pembuat:</span>
-              <select id="headerPembuatLaporanSelect" onchange="changePembuatLaporan(this.value)" class="bg-white border border-slate-300 rounded-lg px-2 py-0.5 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500 cursor-pointer shadow-sm">
-                <option value="Aninditha Aisya Puteri">Aninditha Aisya Puteri</option>
-                <option value="Yudhistira Alfajri Irwan">Yudhistira Alfajri Irwan</option>
-                <option value="Fahrel Ferdiansyah">Fahrel Ferdiansyah</option>
-                <option value="Satria Adi Rangga">Satria Adi Rangga</option>
-                <option value="Arif Furqan">Arif Furqan</option>
-                <option value="Sakha Arlin Azhar">Sakha Arlin Azhar</option>
-                <option value="Eki Dwi Saputra">Eki Dwi Saputra</option>
-              </select>
-              <span class="text-slate-400 mx-1">|</span>
-              <span class="text-[11px] text-slate-500 whitespace-nowrap">Spv:</span>
-              <span class="text-xs font-bold text-slate-700 whitespace-nowrap" id="headerSupervisorName">Eki Dwi Saputra</span>
+          <!-- Active Multi-User Session Pill -->
+          <div id="headerUserPill" class="flex items-center space-x-1.5 bg-slate-100 py-1 px-2.5 rounded-xl border border-slate-200 text-xs text-slate-700 whitespace-nowrap flex-shrink-0">
+            <i class="fa-solid fa-user-shield text-sky-600 hidden sm:inline flex-shrink-0"></i>
+            <span id="headerActiveUserName" class="font-bold text-slate-900 max-w-[110px] sm:max-w-[180px] truncate">Belum Login</span>
+            <span id="headerActiveUserRole" class="px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-slate-200 text-slate-700 whitespace-nowrap flex-shrink-0">-</span>
+
+            <div class="flex items-center space-x-1 pl-1 border-l border-slate-300 flex-shrink-0">
+              <button id="btnOpenUserMgmt" data-manager-only="true" onclick="openUserManagementModal()" class="p-1.5 text-indigo-700 hover:bg-indigo-100 rounded-lg transition hidden" title="Kelola Akun User">
+                <i class="fa-solid fa-users-gear text-xs"></i>
+              </button>
+              <button onclick="openChangePasswordModal()" class="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-white rounded-lg transition" title="Ganti Password Akun">
+                <i class="fa-solid fa-key text-xs"></i>
+              </button>
+              <button onclick="handleLogout()" class="p-1.5 text-rose-600 hover:bg-rose-100 rounded-lg transition" title="Keluar / Ganti User">
+                <i class="fa-solid fa-right-from-bracket text-xs"></i>
+              </button>
             </div>
           </div>
+        </div>
 
+      </div>
+    </div>
+
+    <!-- Row 2: Branch Switcher, Supervisor Info & Quick Actions -->
+    <div class="border-t border-slate-100 bg-slate-50/70">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2">
+        
+        <!-- Branch Context & Supervisor -->
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <!-- Branch Switcher (Super Admin Only) -->
+          <div id="superAdminBranchSwitcherWrap" data-super-admin-only="true" class="hidden flex flex-wrap items-center gap-1.5 min-w-0">
+            <i class="fa-solid fa-store text-amber-600 text-xs flex-shrink-0"></i>
+            <select id="headerBranchSwitcher" onchange="handleBranchSwitch(this.value)" class="bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1 text-xs font-extrabold text-amber-950 focus:outline-none focus:ring-1 focus:ring-amber-500 cursor-pointer max-w-[230px] sm:max-w-[300px] truncate">
+              <option value="br-gwisata">GWS • SNAPRINT GWISATA</option>
+            </select>
+            <button id="btnOpenBranchMgmt" data-super-admin-only="true" onclick="openBranchManagementModal()" class="inline-flex items-center px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-extrabold transition shadow-xs whitespace-nowrap flex-shrink-0" title="Kelola Daftar Cabang">
+              <i class="fa-solid fa-building mr-1.5"></i><span>Cabang</span>
+            </button>
+          </div>
+
+          <!-- Static Branch Badge (Owner, Supervisor & Kasir) -->
+          <span id="headerBranchBadge" class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700 whitespace-nowrap">
+            <i class="fa-solid fa-store text-emerald-600"></i>
+            <span id="headerBranchBadgeText">GWS • SNAPRINT GWISATA</span>
+          </span>
+
+          <!-- Active Supervisor -->
+          <span class="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-500 whitespace-nowrap">
+            <span>Spv:</span>
+            <strong class="text-slate-700" id="headerSupervisorName">Eki Dwi Saputra</strong>
+          </span>
+        </div>
+
+        <!-- Shift Closing Calculator, Print & Settings Actions -->
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2 flex-shrink-0">
           <!-- Closing Shift Physical Count Button -->
-          <button onclick="openCashCalculatorModal()" class="flex items-center space-x-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition shadow-sm" title="Kalkulator Hitungan Fisik Uang Laci">
+          <button onclick="openCashCalculatorModal()" class="flex items-center space-x-1.5 px-2.5 sm:px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition shadow-xs whitespace-nowrap" title="Kalkulator Hitungan Fisik Uang Laci">
             <i class="fa-solid fa-calculator text-emerald-600"></i>
             <span class="hidden sm:inline">Hitung Fisik Laci</span>
-            <span class="sm:hidden">Fisik</span>
           </button>
 
           <!-- Dual Print Dropdown / Buttons -->
-          <div class="flex items-center space-x-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
-            <button onclick="printSopFormA4()" class="flex items-center space-x-1 px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition shadow-sm" title="Cetak Formulir Resmi SOP-FIN-01 (Format A4 Sesuai PDF)">
+          <div class="flex items-center space-x-1 bg-white p-0.5 rounded-xl border border-slate-200">
+            <button onclick="printSopFormA4()" class="flex items-center space-x-1 px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition shadow-xs whitespace-nowrap" title="Cetak Formulir Resmi SOP-FIN-01 (Format A4)">
               <i class="fa-solid fa-print text-amber-400 text-xs"></i>
-              <span>Cetak A4</span>
+              <span class="hidden sm:inline">Cetak A4</span>
             </button>
-            <button onclick="printThermalReceipt()" class="flex items-center space-x-1 px-2 py-1.5 hover:bg-white text-slate-700 rounded-lg text-xs font-bold transition" title="Cetak Struk Thermal Mini (58mm/80mm)">
+            <button onclick="printThermalReceipt()" class="flex items-center space-x-1 px-2 py-1 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-bold transition whitespace-nowrap" title="Cetak Struk Thermal Mini (58mm/80mm)">
               <i class="fa-solid fa-receipt text-slate-500 text-xs"></i>
               <span class="hidden md:inline">Thermal</span>
             </button>
           </div>
 
-          <!-- Settings Button -->
-          <button onclick="openSettingsModal()" class="p-2 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl border border-slate-200 transition" title="Pengaturan & Cadangan Data">
+          <!-- Settings Button (Super Admin, Owner & Supervisor) -->
+          <button id="btnOpenSettings" data-manager-only="true" onclick="openSettingsModal()" class="p-1.5 sm:p-2 bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl border border-slate-200 transition" title="Pengaturan Cabang & Cadangan Data">
             <i class="fa-solid fa-gear text-sm"></i>
           </button>
         </div>
@@ -117,6 +152,28 @@
 
   <!-- ================= MAIN CONTENT CONTAINER ================= -->
   <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 no-print space-y-6">
+
+    <!-- ============================================================================== -->
+    <!-- BANNER MODE GABUNGAN SEMUA CABANG (KHUSUS SUPER ADMIN SAAT PILIH 'ALL')        -->
+    <!-- ============================================================================== -->
+    <div id="allBranchesBanner" class="hidden bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+      <div class="flex items-start space-x-3">
+        <div class="w-9 h-9 rounded-xl bg-amber-600 text-white flex items-center justify-center flex-shrink-0 shadow-sm">
+          <i class="fa-solid fa-building-columns text-sm"></i>
+        </div>
+        <div>
+          <h2 class="text-xs sm:text-sm font-extrabold text-amber-950 uppercase tracking-wide">
+            MODE REKAP GABUNGAN SEMUA CABANG (SUPER ADMIN)
+          </h2>
+          <p class="text-xs text-amber-900 mt-0.5">
+            Anda sedang melihat konsolidasi omset &amp; kas laci seluruh cabang. Untuk mencatat transaksi baru atau mengubah pengaturan, pilih salah satu cabang pada dropdown di header atau klik <strong>Buka</strong> pada tabel cabang di bawah.
+          </p>
+        </div>
+      </div>
+      <button onclick="openBranchManagementModal()" class="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl text-xs shadow-sm transition whitespace-nowrap">
+        <i class="fa-solid fa-building mr-1"></i>Kelola Cabang
+      </button>
+    </div>
 
     <!-- ============================================================================== -->
     <!-- 2 COMPANION HERO CARDS:                                                        -->
@@ -379,23 +436,67 @@
 
       </div>
 
-      <!-- Right: Search & Export & Clear -->
+      <!-- Right: Search, Refresh, Export & Clear -->
       <div class="flex items-center space-x-2">
         <div class="relative flex-1 sm:w-56">
           <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
-          <input type="text" oninput="handleSearchInput(this.value)" placeholder="Cari nota, keterangan..." class="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-3 py-2 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 transition">
+          <input type="text" oninput="handleSearchInput(this.value)" placeholder="Cari nota, keterangan, user..." class="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-3 py-2 text-xs focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 transition">
         </div>
+
+        <button onclick="refreshFromSql(true)" class="p-2 text-slate-600 hover:text-sky-700 hover:bg-sky-50 rounded-xl border border-slate-200 transition" title="Muat Ulang Data Terbaru dari Server SQL">
+          <i class="fa-solid fa-arrows-rotate text-sm"></i>
+        </button>
 
         <button onclick="exportToExcel()" class="flex items-center space-x-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded-xl text-xs font-bold transition shadow-sm" title="Ekspor Laporan Kas ke Excel / CSV">
           <i class="fa-solid fa-file-excel text-emerald-600"></i>
           <span>Excel</span>
         </button>
 
-        <button onclick="clearAllTransactions()" class="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl border border-slate-200 transition" title="Kosongkan Seluruh Data Transaksi">
+        <button id="btnClearAllTx" data-manager-only="true" onclick="clearAllTransactions()" class="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl border border-slate-200 transition" title="Kosongkan Data Transaksi Cabang">
           <i class="fa-regular fa-trash-can text-sm"></i>
         </button>
       </div>
 
+    </div>
+
+    <!-- ============================================================================== -->
+    <!-- TABEL REKAP PER CABANG (TAMPIL SAAT SUPER ADMIN PILIH "SEMUA CABANG")          -->
+    <!-- ============================================================================== -->
+    <div id="allBranchesOverviewSection" class="hidden bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+      <div class="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+        <div class="flex items-center space-x-2">
+          <div class="w-7 h-7 rounded-lg bg-amber-600 text-white flex items-center justify-center text-xs">
+            <i class="fa-solid fa-sitemap"></i>
+          </div>
+          <div>
+            <h2 class="text-sm font-extrabold text-slate-900 tracking-tight">RINGKASAN KAS &amp; OMSET PER CABANG</h2>
+            <p class="text-[11px] text-slate-500">Pantauan konsolidasi seluruh cabang pada periode aktif</p>
+          </div>
+        </div>
+        <span id="allBranchesCountBadge" class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800">0 Cabang</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse sop-table">
+          <thead>
+            <tr class="bg-slate-100/80 text-slate-600 border-b border-slate-200">
+              <th class="py-3 px-3">CABANG</th>
+              <th class="py-3 px-3 text-right">MODAL</th>
+              <th class="py-3 px-3 text-right">TUNAI</th>
+              <th class="py-3 px-3 text-right">QRIS</th>
+              <th class="py-3 px-3 text-right">TRANSFER</th>
+              <th class="py-3 px-3 text-right">TOTAL OMSET</th>
+              <th class="py-3 px-3 text-right">KAS KECIL</th>
+              <th class="py-3 px-3 text-right bg-slate-200/50">SALDO LACI</th>
+              <th class="py-3 px-3 text-right">FISIK LACI</th>
+              <th class="py-3 px-3 text-center">PARAF</th>
+              <th class="py-3 px-3 text-center">AKSI</th>
+            </tr>
+          </thead>
+          <tbody id="allBranchesSummaryBody" class="divide-y divide-slate-100">
+            <!-- Rendered by JS -->
+          </tbody>
+        </table>
+      </div>
     </div>
 
     <!-- ============================================================================== -->
@@ -466,7 +567,7 @@
                 Rp 0
               </td>
               <td colspan="3" class="py-3.5 px-3 bg-slate-200/50 text-right text-xs font-extrabold text-slate-600">
-                (Seluruh Bukti Wajib Diverifikasi)
+                (Paraf Verifikasi oleh Supervisor / Super Admin)
               </td>
             </tr>
           </tfoot>
@@ -569,9 +670,9 @@
         <div>
           <div class="pb-3 mb-4 border-b border-slate-100">
             <h3 class="text-sm font-extrabold text-slate-900 uppercase tracking-wide">
-              LEMBAR PENGESAHAN & VERIFIKASI
+              LEMBAR PENGESAHAN &amp; VERIFIKASI
             </h3>
-            <p class="text-[11px] text-slate-500">Otoritas serah terima kasir & supervisor</p>
+            <p class="text-[11px] text-slate-500">Otoritas serah terima kasir &amp; supervisor cabang</p>
           </div>
 
           <!-- 2 Signatures Columns -->
@@ -624,17 +725,320 @@
   <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500 no-print mt-auto">
     <div class="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
       <div class="flex items-center space-x-2">
-        <span class="font-bold text-slate-800">SNAPRINT GWISATA</span>
+        <span id="footerStoreName" class="font-bold text-slate-800">SNAPRINT GWISATA</span>
         <span>•</span>
-        <span>Sistem Kontrol Kas Harian</span>
+        <span>Sistem Kontrol Kas Harian &amp; 1 Super Admin Pusat</span>
         <span>•</span>
         <span class="font-mono text-slate-600">Dokumen: SOP-FIN-01</span>
       </div>
       <div>
-        <span>Aplikasi Kasir Terstruktur & Dinamis • 2026</span>
+        <span>Aplikasi Kasir Terstruktur &amp; Dinamis • 2026</span>
       </div>
     </div>
   </footer>
+
+  <!-- ============================================================================== -->
+  <!-- MODAL: LOGIN MULTI-CABANG & MULTI-USER                                         -->
+  <!-- ============================================================================== -->
+  <div id="authLoginModal" class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 hidden no-print">
+    <div class="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-6 py-5 bg-slate-900 text-white flex items-center justify-between">
+        <div class="flex items-center space-x-3">
+          <div class="w-10 h-10 rounded-xl overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center flex-shrink-0">
+            <img src="logo.jpg" alt="Logo Snaprint" class="w-full h-full object-cover" onerror="this.style.display='none'">
+          </div>
+          <div>
+            <h2 class="text-base font-extrabold tracking-tight">SNAPRINT MULTI-CABANG</h2>
+            <p class="text-[11px] text-emerald-400 font-semibold">Login Sistem Buku Kas &amp; Super Admin</p>
+          </div>
+        </div>
+        <span id="loginSqlBadge" class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700">
+          Cek DB...
+        </span>
+      </div>
+
+      <form onsubmit="handleLoginSubmit(event)" class="p-6 space-y-4 text-xs">
+        <div>
+          <label class="block font-bold text-slate-700 uppercase mb-1">Username Akun</label>
+          <div class="relative">
+            <i class="fa-solid fa-user absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="text" id="loginUsernameInput" autocomplete="username" placeholder="Contoh: superadmin, eki, atau aninditha" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-3 py-2.5 text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-bold text-slate-700 uppercase mb-1">Password</label>
+          <div class="relative">
+            <i class="fa-solid fa-lock absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"></i>
+            <input type="password" id="loginPasswordInput" autocomplete="current-password" placeholder="Masukkan password" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-10 pr-10 py-2.5 text-sm font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+            <button type="button" onclick="togglePasswordField('loginPasswordInput', this)" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
+              <i class="fa-regular fa-eye"></i>
+            </button>
+          </div>
+        </div>
+
+        <div id="loginErrorMsg" class="hidden p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold text-[11px]"></div>
+
+        <button type="submit" id="loginSubmitBtn" class="w-full py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold rounded-2xl shadow-lg transition text-sm flex items-center justify-center space-x-2">
+          <i class="fa-solid fa-right-to-bracket"></i>
+          <span>Masuk ke Buku Kas</span>
+        </button>
+
+        <details class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-600">
+          <summary class="font-bold text-slate-700 cursor-pointer select-none">
+            <i class="fa-solid fa-circle-info text-sky-600 mr-1"></i>Daftar Akun Default Awal
+          </summary>
+          <div class="mt-2 space-y-1 leading-relaxed">
+            <div>• <strong>Super Admin Pusat (Tunggal):</strong> <code class="bg-white px-1.5 py-0.5 rounded border">superadmin</code> / pass: <code class="bg-white px-1.5 py-0.5 rounded border">admin123</code></div>
+            <div>• <strong>Supervisor Cabang (GWS):</strong> <code class="bg-white px-1.5 py-0.5 rounded border">eki</code> / pass: <code class="bg-white px-1.5 py-0.5 rounded border">2209</code></div>
+            <div>• <strong>Owner Cabang (TBN01):</strong> <code class="bg-white px-1.5 py-0.5 rounded border">owner_tbn01</code> / pass: <code class="bg-white px-1.5 py-0.5 rounded border">2209</code></div>
+            <div>• <strong>Kasir Cabang (GWS, pass: <code class="bg-white px-1 py-0.5 rounded border">1234</code>):</strong> <code class="bg-white px-1 rounded border">aninditha</code>, <code class="bg-white px-1 rounded border">yudhistira</code>, <code class="bg-white px-1 rounded border">fahrel</code>, <code class="bg-white px-1 rounded border">satria</code>, <code class="bg-white px-1 rounded border">arif</code>, <code class="bg-white px-1 rounded border">sakha</code></div>
+            <div class="text-[10px] text-amber-700 mt-1">*Disarankan segera ganti password setelah login pertama.</div>
+          </div>
+        </details>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================================== -->
+  <!-- MODAL: GANTI PASSWORD AKUN SENDIRI                                             -->
+  <!-- ============================================================================== -->
+  <div id="changePasswordModal" class="modal-overlay fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 hidden">
+    <div class="modal-content bg-white rounded-3xl max-w-sm w-full shadow-2xl border border-slate-200 overflow-hidden">
+      <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <div class="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center text-xs font-black">
+            <i class="fa-solid fa-key"></i>
+          </div>
+          <h3 class="text-sm font-extrabold tracking-tight">Ganti Password Akun</h3>
+        </div>
+        <button onclick="closeModal('changePasswordModal')" class="text-slate-400 hover:text-white p-1">
+          <i class="fa-solid fa-xmark text-lg"></i>
+        </button>
+      </div>
+      <form onsubmit="handleChangePasswordSubmit(event)" class="p-6 space-y-3.5 text-xs">
+        <div>
+          <label class="block font-bold text-slate-700 uppercase mb-1">Password Saat Ini</label>
+          <input type="password" id="cpCurrentPassword" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 uppercase mb-1">Password Baru (Min. 4 Karakter)</label>
+          <input type="password" id="cpNewPassword" minlength="4" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 uppercase mb-1">Konfirmasi Password Baru</label>
+          <input type="password" id="cpConfirmPassword" minlength="4" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+        </div>
+        <div id="cpPinGroup" class="hidden">
+          <label class="block font-bold text-slate-700 uppercase mb-1">PIN Otorisasi Baru (Opsional)</label>
+          <input type="password" id="cpNewPin" placeholder="Kosongkan jika tidak diubah" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500">
+        </div>
+        <div class="pt-2">
+          <button type="submit" class="w-full py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-xl shadow transition text-xs">
+            Simpan Password Baru
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================================== -->
+  <!-- MODAL: MANAJEMEN CABANG (KHUSUS SUPER ADMIN TUNGGAL)                           -->
+  <!-- ============================================================================== -->
+  <div id="branchManagementModal" class="modal-overlay fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 hidden">
+    <div class="modal-content bg-white rounded-3xl max-w-4xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <div class="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 flex items-center justify-center text-xs font-black">
+            <i class="fa-solid fa-building"></i>
+          </div>
+          <div>
+            <h3 class="text-sm sm:text-base font-extrabold tracking-tight">Manajemen Cabang (Super Admin Pusat)</h3>
+            <p class="text-[10px] text-slate-400">Tambah, ubah profil cabang, PIN supervisor, dan status operasional cabang</p>
+          </div>
+        </div>
+        <button onclick="closeModal('branchManagementModal')" class="text-slate-400 hover:text-white p-1">
+          <i class="fa-solid fa-xmark text-lg"></i>
+        </button>
+      </div>
+
+      <div id="bmScrollBody" class="p-6 overflow-y-auto space-y-5 flex-1 text-xs">
+        <form id="bmFormCard" onsubmit="handleSaveBranchForm(event)" class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 transition-colors">
+          <div class="flex items-center justify-between">
+            <h4 id="bmFormTitle" class="font-extrabold text-slate-800 uppercase tracking-wide">Tambah Cabang Baru</h4>
+            <button type="button" id="bmCancelEditBtn" onclick="resetBranchManagementForm()" class="hidden text-[11px] font-bold text-slate-500 hover:text-slate-800 underline">
+              Batal Edit
+            </button>
+          </div>
+          <input type="hidden" id="bmEditBranchId">
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Kode Cabang</label>
+              <input type="text" id="bmCode" placeholder="Contoh: BGR, JKT" maxlength="16" required class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold uppercase focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block font-bold text-slate-700 uppercase mb-1">Nama Cabang</label>
+              <input type="text" id="bmName" placeholder="Contoh: SNAPRINT BOGOR" required class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Alamat Cabang</label>
+              <input type="text" id="bmAddress" placeholder="Alamat lengkap outlet" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">No. Telp / WhatsApp</label>
+              <input type="text" id="bmPhone" placeholder="08xx-xxxx-xxxx" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Supervisor Default</label>
+              <input type="text" id="bmSupervisorName" value="Supervisor Cabang" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Modal Awal Default</label>
+              <input type="number" id="bmDefaultModalAwal" value="0" min="0" step="10000" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Limit Kas Kecil</label>
+              <input type="number" id="bmPettyCashLimit" value="250000" min="50000" step="50000" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">PIN Supervisor</label>
+              <input type="text" id="bmSupervisorPin" value="2209" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+            </div>
+          </div>
+
+          <div class="flex justify-end pt-1">
+            <button type="submit" id="bmSubmitBtn" class="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow transition">
+              + Simpan Cabang
+            </button>
+          </div>
+        </form>
+
+        <div>
+          <h4 class="font-extrabold text-slate-800 uppercase tracking-wide mb-2">Daftar Seluruh Cabang</h4>
+          <div class="overflow-x-auto border border-slate-200 rounded-2xl">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-100 text-slate-600 text-[11px] uppercase">
+                  <th class="py-2.5 px-3">Kode</th>
+                  <th class="py-2.5 px-3">Nama Cabang &amp; Alamat</th>
+                  <th class="py-2.5 px-3">Supervisor</th>
+                  <th class="py-2.5 px-3 text-center">Status</th>
+                  <th class="py-2.5 px-3 text-center">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="bmBranchesTableBody" class="divide-y divide-slate-100">
+                <!-- Rendered by JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================================== -->
+  <!-- MODAL: MANAJEMEN AKUN MULTI-USER (SUPER ADMIN & SUPERVISOR CABANG)             -->
+  <!-- ============================================================================== -->
+  <div id="userManagementModal" class="modal-overlay fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 hidden">
+    <div class="modal-content bg-white rounded-3xl max-w-3xl w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+      <div class="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+        <div class="flex items-center space-x-2">
+          <div class="w-7 h-7 rounded-lg bg-indigo-500 text-white flex items-center justify-center text-xs font-black">
+            <i class="fa-solid fa-users-gear"></i>
+          </div>
+          <div>
+            <h3 class="text-sm sm:text-base font-extrabold tracking-tight">Manajemen Akun Multi-User</h3>
+            <p id="umSubtitle" class="text-[10px] text-slate-400">Kelola akun karyawan, cabang penempatan, hak akses &amp; password</p>
+          </div>
+        </div>
+        <button onclick="closeModal('userManagementModal')" class="text-slate-400 hover:text-white p-1">
+          <i class="fa-solid fa-xmark text-lg"></i>
+        </button>
+      </div>
+
+      <div id="umScrollBody" class="p-6 overflow-y-auto space-y-5 flex-1 text-xs">
+        <form id="umFormCard" onsubmit="handleSaveUserForm(event)" class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 transition-colors">
+          <div class="flex items-center justify-between">
+            <h4 id="umFormTitle" class="font-extrabold text-slate-800 uppercase tracking-wide">Tambah User Baru</h4>
+            <button type="button" id="umCancelEditBtn" onclick="resetUserManagementForm()" class="hidden text-[11px] font-bold text-slate-500 hover:text-slate-800 underline">
+              Batal Edit
+            </button>
+          </div>
+          <input type="hidden" id="umEditUserId">
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Nama Lengkap</label>
+              <input type="text" id="umFullName" placeholder="Nama lengkap karyawan" required class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Username Login</label>
+              <input type="text" id="umUsername" placeholder="tanpa spasi, huruf kecil" required class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div id="umBranchGroup">
+              <label class="block font-bold text-slate-700 uppercase mb-1">Cabang</label>
+              <select id="umBranchSelect" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <!-- Populated by JS -->
+              </select>
+            </div>
+            <div>
+              <label class="block font-bold text-slate-700 uppercase mb-1">Role / Hak Akses</label>
+              <select id="umRole" onchange="toggleUserFormPinField()" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                <option value="cashier">Kasir / Pembuat Laporan</option>
+                <option value="supervisor">Supervisor Cabang</option>
+                <option value="owner">Owner Cabang (= Supervisor)</option>
+              </select>
+            </div>
+            <div>
+              <label id="umPasswordLabel" class="block font-bold text-slate-700 uppercase mb-1">Password (Min. 4)</label>
+              <input type="password" id="umPassword" placeholder="Password login" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+            <div id="umPinGroup" class="hidden">
+              <label class="block font-bold text-slate-700 uppercase mb-1">PIN Otorisasi Spv</label>
+              <input type="password" id="umPinCode" placeholder="Contoh: 2209" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500">
+            </div>
+          </div>
+
+          <div class="flex justify-end pt-1">
+            <button type="submit" id="umSubmitBtn" class="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow transition">
+              + Simpan User
+            </button>
+          </div>
+        </form>
+
+        <div>
+          <h4 class="font-extrabold text-slate-800 uppercase tracking-wide mb-2">Daftar Akun Terdaftar</h4>
+          <div class="overflow-x-auto border border-slate-200 rounded-2xl">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="bg-slate-100 text-slate-600 text-[11px] uppercase">
+                  <th class="py-2.5 px-3">Nama Lengkap</th>
+                  <th class="py-2.5 px-3">Username</th>
+                  <th class="py-2.5 px-3">Cabang</th>
+                  <th class="py-2.5 px-3">Role</th>
+                  <th class="py-2.5 px-3 text-center">Status</th>
+                  <th class="py-2.5 px-3 text-center">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="umUsersTableBody" class="divide-y divide-slate-100">
+                <!-- Rendered by JS -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- ============================================================================== -->
   <!-- MODAL: ATUR MODAL AWAL KASIR (UANG RECEH BUKA SHIFT)                           -->
@@ -689,7 +1093,7 @@
           </div>
           <div>
             <h3 class="text-sm font-extrabold tracking-tight">Catat Pemasukan Hari Ini</h3>
-            <p class="text-[10px] text-slate-400">Pilih saluran & masukkan nominal (Tidak perlu detail)</p>
+            <p class="text-[10px] text-slate-400">Pilih saluran &amp; masukkan nominal (Tidak perlu detail)</p>
           </div>
         </div>
         <button onclick="closeModal('quickIncomeModal')" class="text-slate-400 hover:text-white transition p-1">
@@ -898,7 +1302,7 @@
 
         <div>
           <label class="block font-bold text-slate-700 uppercase mb-1">Keterangan Pembelian</label>
-          <textarea id="txExpDescriptionInput" rows="2" placeholder="Contoh: Beli Lakban Bening 2 roll & Cutter Besar" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus:bg-white focus:outline-none"></textarea>
+          <textarea id="txExpDescriptionInput" rows="2" placeholder="Contoh: Beli Lakban Bening 2 roll &amp; Cutter Besar" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 focus:bg-white focus:outline-none"></textarea>
         </div>
 
         <div>
@@ -957,7 +1361,7 @@
             Kebijakan SOP-FIN-01 Hal 2:
           </div>
           <p>
-            <em>"Belanja melebihi nilai Rp 250.000 dilarang keras menggunakan uang tunai laci kasir. Wajib melalui Form Pengadaan Sistem / Purchase Request (PR) & transfer kantor."</em>
+            <em>"Belanja melebihi nilai Rp 250.000 dilarang keras menggunakan uang tunai laci kasir. Wajib melalui Form Pengadaan Sistem / Purchase Request (PR) &amp; transfer kantor."</em>
           </p>
         </div>
 
@@ -967,14 +1371,19 @@
             <span>Alihkan ke PO / Transfer Kantor (Non-Kasir)</span>
           </button>
 
-          <div class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">— ATAU OTORISASI KHUSUS —</div>
+          <button id="btnSopDirectApprove" onclick="handleSopDirectSupervisorApprove()" class="hidden w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold rounded-xl shadow transition text-xs flex items-center justify-center space-x-1.5">
+            <i class="fa-solid fa-user-shield"></i>
+            <span>Setujui Langsung (Supervisor / Super Admin)</span>
+          </button>
+
+          <div class="text-[10px] text-slate-400 font-bold uppercase tracking-wider">— ATAU OTORISASI PIN SUPERVISOR —</div>
 
           <div class="p-3 bg-amber-50 border border-amber-200 rounded-xl text-left">
             <label class="block text-[10px] font-bold uppercase text-amber-900 mb-1">
-              PIN Supervisor Kasir (Override Khusus)
+              PIN Supervisor Cabang (Override Khusus)
             </label>
             <div class="flex space-x-2">
-              <input type="password" id="sopSupervisorPinInput" placeholder="Masukkan PIN (default: 2209)" class="flex-1 bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none">
+              <input type="password" id="sopSupervisorPinInput" placeholder="Masukkan PIN Supervisor" class="flex-1 bg-white border border-amber-300 rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none">
               <button onclick="handleSopOverrideWithPin()" class="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-xs transition">
                 Setujui
               </button>
@@ -985,7 +1394,7 @@
           </div>
 
           <button onclick="closeModal('sopLimitAlertModal')" class="w-full py-2 text-slate-500 hover:text-slate-800 text-xs font-bold transition">
-            Batal & Ubah Nominal
+            Batal &amp; Ubah Nominal
           </button>
         </div>
 
@@ -995,7 +1404,7 @@
   </div>
 
   <!-- ============================================================================== -->
-  <!-- MODAL: EDIT TRANSAKSI                                                          -->
+  <!-- MODAL: EDIT TRANSAKSI (SUPERVISOR / SUPER ADMIN)                               -->
   <!-- ============================================================================== -->
   <div id="editTransactionModal" class="modal-overlay fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 hidden">
     <div class="modal-content bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden">
@@ -1041,7 +1450,7 @@
           </div>
           <div>
             <h3 class="text-sm sm:text-base font-extrabold tracking-tight">Kalkulator Fisik Uang Laci Kasir</h3>
-            <p class="text-[10px] text-slate-400">Hitung lembaran uang kertas & koin saat closing shift</p>
+            <p class="text-[10px] text-slate-400">Hitung lembaran uang kertas &amp; koin saat closing shift</p>
           </div>
         </div>
         <button onclick="closeModal('cashCalculatorModal')" class="text-slate-400 hover:text-white transition p-1">
@@ -1185,7 +1594,7 @@
   </div>
 
   <!-- ============================================================================== -->
-  <!-- MODAL: PENGATURAN TOKO & BACKUP/RESTORE MASTER DATA                           -->
+  <!-- MODAL: PENGATURAN CABANG & BACKUP/RESTORE MASTER DATA                          -->
   <!-- ============================================================================== -->
   <div id="settingsModal" class="modal-overlay fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 hidden">
     <div class="modal-content bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
@@ -1195,7 +1604,7 @@
           <div class="w-7 h-7 rounded-lg bg-emerald-500 text-slate-950 flex items-center justify-center text-xs font-black">
             <i class="fa-solid fa-gear"></i>
           </div>
-          <h3 class="text-sm sm:text-base font-extrabold tracking-tight">Pengaturan Sistem & Profil Toko</h3>
+          <h3 class="text-sm sm:text-base font-extrabold tracking-tight">Pengaturan Cabang &amp; Sistem</h3>
         </div>
         <button onclick="closeModal('settingsModal')" class="text-slate-400 hover:text-white transition p-1">
           <i class="fa-solid fa-xmark text-lg"></i>
@@ -1205,7 +1614,7 @@
       <form onsubmit="saveSettingsModal(event)" class="p-6 overflow-y-auto space-y-4 flex-1 text-xs">
         
         <div>
-          <label class="block font-bold text-slate-700 uppercase mb-1">Nama Usaha / Toko</label>
+          <label class="block font-bold text-slate-700 uppercase mb-1">Nama Cabang / Toko</label>
           <input type="text" id="setStoreName" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold focus:bg-white focus:outline-none">
         </div>
 
@@ -1216,7 +1625,7 @@
 
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block font-bold text-slate-700 uppercase mb-1">Alamat Toko</label>
+            <label class="block font-bold text-slate-700 uppercase mb-1">Alamat Cabang</label>
             <input type="text" id="setStoreAddress" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
           </div>
           <div>
@@ -1227,15 +1636,9 @@
 
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label class="block font-bold text-slate-700 uppercase mb-1">Nama Pembuat Laporan / Kasir</label>
+            <label class="block font-bold text-slate-700 uppercase mb-1">Pembuat Laporan Default</label>
             <select id="setCashierName" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold focus:bg-white focus:outline-none">
               <option value="Aninditha Aisya Puteri">Aninditha Aisya Puteri</option>
-              <option value="Yudhistira Alfajri Irwan">Yudhistira Alfajri Irwan</option>
-              <option value="Fahrel Ferdiansyah">Fahrel Ferdiansyah</option>
-              <option value="Satria Adi Rangga">Satria Adi Rangga</option>
-              <option value="Arif Furqan">Arif Furqan</option>
-              <option value="Sakha Arlin Azhar">Sakha Arlin Azhar</option>
-              <option value="Eki Dwi Saputra">Eki Dwi Saputra</option>
             </select>
           </div>
           <div>
@@ -1250,7 +1653,7 @@
             <input type="text" id="setShiftName" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
           </div>
           <div>
-            <label class="block font-bold text-slate-700 uppercase mb-1">Modal Awal Kasir</label>
+            <label class="block font-bold text-slate-700 uppercase mb-1">Modal Awal Cabang</label>
             <input type="number" id="setModalAwal" step="10000" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold font-mono focus:bg-white focus:outline-none">
           </div>
           <div>
@@ -1260,8 +1663,24 @@
         </div>
 
         <div>
-          <label class="block font-bold text-slate-700 uppercase mb-1">PIN Otorisasi Supervisor (Bypass Limit)</label>
+          <label class="block font-bold text-slate-700 uppercase mb-1">PIN Otorisasi Supervisor Cabang (Bypass Limit)</label>
           <input type="password" id="setSupervisorPin" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono focus:bg-white focus:outline-none">
+        </div>
+
+        <!-- Manajemen Multi-User & Cabang -->
+        <div class="pt-4 border-t border-slate-200 flex items-center justify-between gap-2">
+          <div>
+            <div class="font-bold text-slate-700 uppercase">Akun Karyawan &amp; Cabang</div>
+            <div class="text-[11px] text-slate-500">Kelola user cabang atau daftar cabang (Super Admin).</div>
+          </div>
+          <div class="flex items-center gap-2">
+            <button data-super-admin-only="true" type="button" onclick="closeModal('settingsModal'); openBranchManagementModal();" class="hidden px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold rounded-xl border border-amber-200 transition text-[11px]">
+              <i class="fa-solid fa-building mr-1"></i>Cabang
+            </button>
+            <button type="button" onclick="closeModal('settingsModal'); openUserManagementModal();" class="px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded-xl border border-indigo-200 transition text-[11px]">
+              <i class="fa-solid fa-users-gear mr-1"></i>User
+            </button>
+          </div>
         </div>
 
         <!-- Database SQL Terpusat (MariaDB) -->
@@ -1295,7 +1714,7 @@
         </div>
 
         <div class="pt-4 border-t border-slate-200">
-          <label class="block font-bold text-slate-700 uppercase mb-2">Cadangan & Pemulihan Data (JSON)</label>
+          <label class="block font-bold text-slate-700 uppercase mb-2">Cadangan &amp; Pemulihan Data (JSON)</label>
           <div class="flex flex-wrap gap-2">
             <button type="button" onclick="exportBackupJSON()" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl border border-slate-300 transition">
               <i class="fa-solid fa-download mr-1"></i>Ekspor Cadangan JSON
@@ -1305,14 +1724,14 @@
               <input type="file" accept=".json" onchange="importBackupJSON(this)" class="hidden">
             </label>
             <button type="button" onclick="clearAllTransactions()" class="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-xl border border-rose-200 transition">
-              <i class="fa-regular fa-trash-can mr-1"></i>Kosongkan Semua Transaksi
+              <i class="fa-regular fa-trash-can mr-1"></i>Kosongkan Transaksi Cabang
             </button>
           </div>
         </div>
 
         <div class="pt-3">
           <button type="submit" class="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-2xl shadow transition">
-            Simpan Pengaturan
+            Simpan Pengaturan Cabang
           </button>
         </div>
 
