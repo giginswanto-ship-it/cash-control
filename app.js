@@ -2127,16 +2127,6 @@ function renderHeroCards(summary) {
 
 function renderSummaryRecapBoxes(summary) {
   document.getElementById('recapModalAwal').textContent = formatRupiah(summary.saldoModalAwal);
-  const elModalBadge = document.getElementById('recapModalAwalBadge');
-  if (elModalBadge) {
-    if (!isAllBranchesMode() && summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate) {
-      elModalBadge.textContent = `Auto Saldo ${formatIndonesianShortDate(summary.modalAwalSourceDate)}`;
-      elModalBadge.classList.remove('hidden');
-    } else {
-      elModalBadge.classList.add('hidden');
-    }
-  }
-
   document.getElementById('recapPenjualanTunai').textContent = `(+) ${formatRupiah(summary.totalPemasukanTunai)}`;
 
   const hasOwnerWithdrawal = Number(summary.totalPenarikanOwner || 0) > 0;
@@ -3672,7 +3662,7 @@ function printSopFormA4() {
               </div>
               <table style="width: 100%; font-size: 7.5pt; line-height: 1.5;">
                 <tr>
-                  <td>A. Saldo Modal Kas Awal${summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate ? ` (Auto ${formatIndonesianShortDate(summary.modalAwalSourceDate)})` : ''}</td>
+                  <td>A. Saldo Modal Kas Awal</td>
                   <td style="text-align: right; font-weight: bold;">Rp ${formatNumberOnly(summary.saldoModalAwal)}</td>
                 </tr>
                 <tr>
