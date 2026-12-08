@@ -486,6 +486,48 @@ function loadDataFromStorage() {
       if (parsedSettings.cashierName) AppState.cashier = parsedSettings.cashierName;
     }
 
+    // Migrasi satu kali (mode offline/localStorage): nolkan saldo awal 04/10/2026 & defaultModalAwal untuk semua cabang aktif
+    if (!localStorage.getItem('snaprint_migrate_zero_modal_20261004_v1')) {
+      const activeBranches = AppState.branches.filter(b => b.isActive !== false);
+      activeBranches.forEach(br => {
+        br.defaultModalAwal = 0;
+        AppState.transactions = AppState.transactions.filter(tx => !(
+          (tx.branchId || DEFAULT_BRANCH_ID) === br.id &&
+          tx.date === '2026-10-04' &&
+          tx.isModal
+        ));
+        AppState.transactions.unshift({
+          id: `tx-modal-zero-20261004-${br.id}`,
+          branchId: br.id,
+          branchCode: br.code || null,
+          branchName: br.name || null,
+          time: '08:00',
+          date: '2026-10-04',
+          receiptNo: 'MODAL-01',
+          description: 'Penyesuaian Modal Awal Manual (Rp 0)',
+          category: 'Modal Kerja Kas',
+          channel: 'Tunai',
+          type: 'income',
+          isCash: true,
+          isModal: true,
+          amountIn: 0,
+          amountOut: 0,
+          verified: true,
+          verifiedBy: 'Super Admin Pusat',
+          shift: br.shiftName || 'Shift 1 / Pagi - Sore',
+          cashier: 'System',
+          createdById: 'usr-superadmin',
+          createdByName: 'Super Admin Pusat'
+        });
+      });
+      saveLocalBranchesStore(AppState.branches);
+      AppState.modalAwal = 0;
+      AppState.shopProfile.defaultModalAwal = 0;
+      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(AppState.shopProfile));
+      saveTransactionsToStorage();
+      localStorage.setItem('snaprint_migrate_zero_modal_20261004_v1', '1');
+    }
+
     const storedDenom = localStorage.getItem(STORAGE_KEYS.DENOMINATIONS);
     if (storedDenom) {
       AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA, ...JSON.parse(storedDenom) };
