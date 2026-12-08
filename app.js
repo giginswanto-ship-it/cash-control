@@ -585,14 +585,15 @@ function loadDataFromStorage() {
     const storedCat = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
     if (storedCat) {
       const parsedCat = JSON.parse(storedCat);
-      if (parsedCat.expense) {
-        AppState.expenseCategories = parsedCat.expense;
-        const defaultOwnerCat = DEFAULT_EXPENSE_CATEGORIES.find(c => c.id === 'exp_owner');
-        if (defaultOwnerCat && !AppState.expenseCategories.some(c => c.id === 'exp_owner' || String(c.name || '').toLowerCase() === 'tarik kas owner')) {
-          AppState.expenseCategories.push({ ...defaultOwnerCat });
-        }
-      }
+      if (parsedCat.expense) AppState.expenseCategories = parsedCat.expense;
       if (parsedCat.income) AppState.incomeCategories = parsedCat.income;
+    }
+
+    // Migrasi satu kali daftar kategori Kas Kecil ke daftar terbaru
+    if (!localStorage.getItem('snaprint_migrate_exp_categories_v2')) {
+      AppState.expenseCategories = [ ...DEFAULT_EXPENSE_CATEGORIES ];
+      saveCategoriesToStorage();
+      localStorage.setItem('snaprint_migrate_exp_categories_v2', '1');
     }
   } catch (err) {
     console.error('Error loading data from localStorage:', err);
@@ -1819,7 +1820,12 @@ function getTransactionChannel(tx) {
 function isOwnerWithdrawalTransaction(tx) {
   if (!tx || tx.type !== 'expense' || !tx.isCash) return false;
   const cat = String(tx.category || '').trim().toLowerCase();
-  return cat === 'tarik kas owner' || cat.includes('tarik kas owner') || cat.includes('penarikan owner') || cat.includes('penarikan cash owner');
+  return cat === 'tarik kas owner' ||
+    cat === 'penarikan tunai owner' ||
+    cat.includes('tarik kas owner') ||
+    cat.includes('penarikan tunai owner') ||
+    cat.includes('penarikan owner') ||
+    cat.includes('penarikan cash owner');
 }
 
 function calculatePreviousDayClosingBalance(transactions, branchId, targetDate, defaultModalAwal = 0) {
@@ -2497,12 +2503,14 @@ function getCategoryBadgeColor(catName, type) {
     if (catName === 'Modal Kerja Kas') return 'bg-sky-100 text-sky-800 border border-sky-200';
     return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
   } else {
-    if (catName === 'Tarik Kas Owner') return 'bg-amber-100 text-amber-900 border border-amber-300';
-    if (catName === 'Finishing Produksi') return 'bg-amber-100 text-amber-800 border border-amber-200';
-    if (catName === 'Kebutuhan Darurat Cetak') return 'bg-orange-100 text-orange-800 border border-orange-200';
-    if (catName === 'Perawatan Mesin') return 'bg-indigo-100 text-indigo-800 border border-indigo-200';
-    if (catName === 'Logistik & Kurir') return 'bg-purple-100 text-purple-800 border border-purple-200';
-    if (catName === 'Peralatan & Tamu') return 'bg-teal-100 text-teal-800 border border-teal-200';
+    if (catName === 'Penarikan Tunai Owner' || catName === 'Tarik Kas Owner') return 'bg-amber-100 text-amber-900 border border-amber-300';
+    if (catName === 'Tools habis pakai' || catName === 'Finishing Produksi') return 'bg-amber-100 text-amber-800 border border-amber-200';
+    if (catName === 'Kebutuhan darurat operasional' || catName === 'Kebutuhan Darurat Cetak') return 'bg-orange-100 text-orange-800 border border-orange-200';
+    if (catName === 'Perawatan kecil mesin' || catName === 'Perawatan Mesin') return 'bg-indigo-100 text-indigo-800 border border-indigo-200';
+    if (catName === 'Logistik' || catName === 'Logistik & Kurir') return 'bg-purple-100 text-purple-800 border border-purple-200';
+    if (catName === 'Peralatan kecil' || catName === 'Peralatan & Tamu') return 'bg-teal-100 text-teal-800 border border-teal-200';
+    if (catName === 'Kebersihan toko & Keamanan' || catName === 'Kebersihan & Toko') return 'bg-cyan-100 text-cyan-800 border border-cyan-200';
+    if (catName === 'Konsumsi teknisi/tamu/owner' || catName === 'Konsumsi Lembur') return 'bg-sky-100 text-sky-800 border border-sky-200';
     return 'bg-rose-100 text-rose-800 border border-rose-200';
   }
 }
@@ -3011,9 +3019,10 @@ async function handleSaveModalAwal(event) {
 function populateCategoryDropdowns() {
   const expSelect = document.getElementById('modalExpCategory');
   if (expSelect) {
-    expSelect.innerHTML = AppState.expenseCategories.map(c => `
-      <option value="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml(c.group)})</option>
-    `).join('');
+    expSelect.innerHTML = AppState.expenseCategories.map(c => {
+      const label = c.group ? `${c.name} (${c.group})` : c.name;
+      return `<option value="${escapeHtml(c.name)}">${escapeHtml(label)}</option>`;
+    }).join('');
   }
 }
 

@@ -197,68 +197,68 @@ const DEFAULT_USERS_SEED = [
 
 const DEFAULT_EXPENSE_CATEGORIES = [
   {
+    id: 'exp_logistics',
+    name: 'Logistik',
+    group: 'Kurir pengiriman, dari dan ke antar cabang',
+    description: 'Kurir pengiriman, pengantaran dari dan ke antar cabang, bensin operasional, parkir',
+    icon: 'fa-motorcycle',
+    color: 'purple'
+  },
+  {
+    id: 'exp_consumption',
+    name: 'Konsumsi teknisi/tamu/owner',
+    group: '',
+    description: 'Konsumsi teknisi, jamuan tamu, dan kebutuhan konsumsi owner',
+    icon: 'fa-mug-hot',
+    color: 'sky'
+  },
+  {
+    id: 'exp_small_tools',
+    name: 'Peralatan kecil',
+    group: '',
+    description: 'Pembelian peralatan kecil operasional toko',
+    icon: 'fa-screwdriver-wrench',
+    color: 'teal'
+  },
+  {
+    id: 'exp_maintenance',
+    name: 'Perawatan kecil mesin',
+    group: '',
+    description: 'Alkohol 70%, lap microfiber, cleaner printhead, minyak roller, perawatan rutin mesin',
+    icon: 'fa-wrench',
+    color: 'indigo'
+  },
+  {
     id: 'exp_finishing',
-    name: 'Finishing Produksi',
-    group: '1. Finishing & Tools Habis Pakai',
+    name: 'Tools habis pakai',
+    group: 'Finishing Produksi',
     description: 'Lakban, cutter, lem tembak, double tape, mika jilid, staples, kawat',
     icon: 'fa-scissors',
     color: 'amber'
   },
   {
-    id: 'exp_emergency',
-    name: 'Kebutuhan Darurat Cetak',
-    group: '2. Kebutuhan Darurat Cetak',
-    description: 'Kertas eceran darurat, plastik pembungkus, bubble wrap, tali rafia, cleaner',
-    icon: 'fa-triangle-exclamation',
-    color: 'orange'
-  },
-  {
-    id: 'exp_maintenance',
-    name: 'Perawatan Mesin',
-    group: '3. Perawatan Mesin & Kebersihan Toko',
-    description: 'Alkohol 70%, lap microfiber, cleaner printhead, minyak roller',
-    icon: 'fa-wrench',
-    color: 'blue'
-  },
-  {
     id: 'exp_hygiene',
-    name: 'Kebersihan & Toko',
-    group: '3. Perawatan Mesin & Kebersihan Toko',
-    description: 'Sabun cuci tangan, karbol lantai, plastik sampah, baterai remote AC/mouse',
+    name: 'Kebersihan toko & Keamanan',
+    group: '',
+    description: 'Sabun, karbol lantai, plastik sampah, perlengkapan kebersihan & keamanan toko',
     icon: 'fa-broom',
     color: 'cyan'
   },
   {
-    id: 'exp_facility',
-    name: 'Peralatan & Tamu',
-    group: '4. Operasional, Kurir & Fasilitas Tamu',
-    description: 'Air mineral galon toko, tisu pembersih head/tamu, gula kopi',
-    icon: 'fa-mug-hot',
-    color: 'teal'
-  },
-  {
-    id: 'exp_logistics',
-    name: 'Logistik & Kurir',
-    group: '4. Operasional, Kurir & Fasilitas Tamu',
-    description: 'Bensin operasional kirim pesanan urgent, ongkir GoSend, uang parkir',
-    icon: 'fa-motorcycle',
-    color: 'purple'
-  },
-  {
-    id: 'exp_overtime',
-    name: 'Konsumsi Lembur',
-    group: '4. Operasional, Kurir & Fasilitas Tamu',
-    description: 'Uang lembur makan ringan saat mengejar deadline cetak malam',
-    icon: 'fa-burger',
-    color: 'indigo'
+    id: 'exp_emergency',
+    name: 'Kebutuhan darurat operasional',
+    group: '',
+    description: 'Kebutuhan mendesak operasional toko & darurat cetak',
+    icon: 'fa-triangle-exclamation',
+    color: 'orange'
   },
   {
     id: 'exp_owner',
-    name: 'Tarik Kas Owner',
+    name: 'Penarikan Tunai Owner',
     group: 'Penarikan Kasir',
     description: 'Penarikan uang tunai laci oleh pemilik / setoran kantor',
     icon: 'fa-hand-holding-dollar',
-    color: 'rose'
+    color: 'amber'
   }
 ];
 

@@ -700,6 +700,77 @@ async function verifySupervisorPinInDb(pin, branchId) {
   return { authorized: false, supervisorName: null };
 }
 
+function isOwnerWithdrawalRow(t) {
+  if (!t || t.type !== 'expense' || !Boolean(t.is_cash)) return false;
+  const cat = String(t.category || '').trim().toLowerCase();
+  return cat === 'tarik kas owner' ||
+    cat === 'penarikan tunai owner' ||
+    cat.includes('tarik kas owner') ||
+    cat.includes('penarikan tunai owner') ||
+    cat.includes('penarikan owner') ||
+    cat.includes('penarikan cash owner');
+}
+
+function resolveBranchModalAwalSql(branchTxRows, anchorDate, endDate, defaultModalAwal = 0) {
+  const fallback = Number(defaultModalAwal) || 0;
+  if (!anchorDate) {
+    const modalTxs = branchTxRows.filter(t => Boolean(t.is_modal) && Boolean(t.is_cash));
+    return modalTxs.length > 0
+      ? modalTxs.reduce((s, t) => s + Number(t.amount_in || 0), 0)
+      : fallback;
+  }
+
+  const anchorModals = branchTxRows.filter(t => t.date === anchorDate && Boolean(t.is_modal) && Boolean(t.is_cash));
+  if (anchorModals.length > 0) {
+    return anchorModals.reduce((s, t) => s + Number(t.amount_in || 0), 0);
+  }
+
+  const priorTx = branchTxRows.filter(t => t.date && t.date < anchorDate);
+  if (priorTx.length > 0) {
+    const byDate = new Map();
+    for (const tx of priorTx) {
+      if (!byDate.has(tx.date)) byDate.set(tx.date, []);
+      byDate.get(tx.date).push(tx);
+    }
+    const sortedDates = Array.from(byDate.keys()).sort();
+    let runningSaldo = fallback;
+    for (const d of sortedDates) {
+      const dayTxs = byDate.get(d);
+      const modalTxs = dayTxs.filter(t => Boolean(t.is_modal) && Boolean(t.is_cash));
+      const dayModal = modalTxs.length > 0
+        ? modalTxs.reduce((s, t) => s + Number(t.amount_in || 0), 0)
+        : runningSaldo;
+
+      let dayTunaiIn = 0;
+      let dayCashOut = 0;
+      for (const t of dayTxs) {
+        if (t.type === 'income' && !Boolean(t.is_modal)) {
+          if (t.channel !== 'QRIS' && t.channel !== 'Transfer') {
+            dayTunaiIn += Number(t.amount_in || 0);
+          }
+        } else if (t.type === 'expense' && Boolean(t.is_cash)) {
+          dayCashOut += Number(t.amount_out || 0);
+        }
+      }
+      runningSaldo = dayModal + dayTunaiIn - dayCashOut;
+    }
+    return runningSaldo;
+  }
+
+  if (endDate && endDate !== anchorDate) {
+    const rangeTxs = branchTxRows.filter(t => t.date >= anchorDate && t.date <= endDate);
+    if (rangeTxs.length > 0) {
+      const earliestDate = rangeTxs.map(t => t.date).sort()[0];
+      const earliestModals = rangeTxs.filter(t => t.date === earliestDate && Boolean(t.is_modal) && Boolean(t.is_cash));
+      if (earliestModals.length > 0) {
+        return earliestModals.reduce((s, t) => s + Number(t.amount_in || 0), 0);
+      }
+    }
+  }
+
+  return fallback;
+}
+
 // ==============================================================================
 // MAIN HTTP REQUEST HANDLER
 // ==============================================================================
