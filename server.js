@@ -398,6 +398,39 @@ async function ensureDatabaseSchema() {
         console.log(`🔄 Migrasi saldo awal 04/10/2026 = Rp 0 diterapkan untuk ${activeBranches.length} cabang aktif.`);
       }
 
+      // Migrasi satu kali: putus carryover saldo lama dari <= 04/10/2026 agar Saldo Modal Kas Awal berikutnya dimulai dari Rp 0
+      const [resetAfter0410Flag] = await pool.query(
+        `SELECT setting_value FROM settings WHERE setting_key = 'migrate_reset_after_20261004_v1' LIMIT 1`
+      );
+      if (resetAfter0410Flag.length === 0) {
+        await pool.query('UPDATE branches SET default_modal_awal = 0 WHERE is_active = 1');
+        const [activeBranches] = await pool.query('SELECT id, shift_name FROM branches WHERE is_active = 1');
+        for (const br of activeBranches) {
+          const [priorRows] = await pool.query(
+            `SELECT COUNT(*) AS cnt FROM transactions WHERE branch_id = ? AND date <= '2026-10-04'`,
+            [br.id]
+          );
+          if (priorRows[0].cnt > 0) {
+            await pool.query(
+              `DELETE FROM transactions WHERE branch_id = ? AND date = '2026-10-05' AND is_modal = 1`,
+              [br.id]
+            );
+            await pool.query(
+              `INSERT INTO transactions
+               (id, branch_id, date, time, receipt_no, description, category, channel, type, is_cash, is_modal, amount_in, amount_out, verified, shift, cashier, created_by_id, created_by_name, verified_by)
+               VALUES (?, ?, '2026-10-05', '08:00', 'MODAL-01', 'Reset Saldo Modal Kas Awal (Rp 0)', 'Modal Kerja Kas', 'Tunai', 'income', 1, 1, 0, 0, 1, ?, 'System', 'usr-superadmin', 'Super Admin Pusat', 'Super Admin Pusat')
+               ON DUPLICATE KEY UPDATE amount_in = 0, amount_out = 0, is_cash = 1, is_modal = 1, description = VALUES(description)`,
+              [`tx-modal-zero-20261005-${br.id}`, br.id, br.shift_name || 'Shift 1 / Pagi - Sore']
+            );
+          }
+        }
+        await pool.query(
+          `INSERT INTO settings (setting_key, setting_value) VALUES ('migrate_reset_after_20261004_v1', '1')
+           ON DUPLICATE KEY UPDATE setting_value = '1'`
+        );
+        console.log('🔄 Migrasi reset Saldo Modal Kas Awal pasca 04/10/2026 = Rp 0 selesai diterapkan.');
+      }
+
       // 5. Tabel sessions
       await pool.query(`
         CREATE TABLE IF NOT EXISTS \`sessions\` (

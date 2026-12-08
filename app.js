@@ -528,6 +528,53 @@ function loadDataFromStorage() {
       localStorage.setItem('snaprint_migrate_zero_modal_20261004_v1', '1');
     }
 
+    // Migrasi satu kali (mode offline/localStorage): putus carryover saldo lama dari <= 04/10/2026 agar Saldo Modal Kas Awal berikutnya = Rp 0
+    if (!localStorage.getItem('snaprint_migrate_reset_after_20261004_v1')) {
+      const activeBranches = AppState.branches.filter(b => b.isActive !== false);
+      activeBranches.forEach(br => {
+        br.defaultModalAwal = 0;
+        const hasPrior = AppState.transactions.some(tx =>
+          (tx.branchId || DEFAULT_BRANCH_ID) === br.id && tx.date && tx.date <= '2026-10-04'
+        );
+        if (hasPrior) {
+          AppState.transactions = AppState.transactions.filter(tx => !(
+            (tx.branchId || DEFAULT_BRANCH_ID) === br.id &&
+            tx.date === '2026-10-05' &&
+            tx.isModal
+          ));
+          AppState.transactions.unshift({
+            id: `tx-modal-zero-20261005-${br.id}`,
+            branchId: br.id,
+            branchCode: br.code || null,
+            branchName: br.name || null,
+            time: '08:00',
+            date: '2026-10-05',
+            receiptNo: 'MODAL-01',
+            description: 'Reset Saldo Modal Kas Awal (Rp 0)',
+            category: 'Modal Kerja Kas',
+            channel: 'Tunai',
+            type: 'income',
+            isCash: true,
+            isModal: true,
+            amountIn: 0,
+            amountOut: 0,
+            verified: true,
+            verifiedBy: 'Super Admin Pusat',
+            shift: br.shiftName || 'Shift 1 / Pagi - Sore',
+            cashier: 'System',
+            createdById: 'usr-superadmin',
+            createdByName: 'Super Admin Pusat'
+          });
+        }
+      });
+      saveLocalBranchesStore(AppState.branches);
+      AppState.modalAwal = 0;
+      AppState.shopProfile.defaultModalAwal = 0;
+      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(AppState.shopProfile));
+      saveTransactionsToStorage();
+      localStorage.setItem('snaprint_migrate_reset_after_20261004_v1', '1');
+    }
+
     const storedDenom = localStorage.getItem(STORAGE_KEYS.DENOMINATIONS);
     if (storedDenom) {
       AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA, ...JSON.parse(storedDenom) };
@@ -2085,7 +2132,7 @@ function renderHeroCards(summary) {
 
   const elModalSource = document.getElementById('heroModalAwalSource');
   if (elModalSource) {
-    if (!isAllBranchesMode() && summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate) {
+    if (!isAllBranchesMode() && summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate && Number(summary.saldoModalAwal || 0) !== 0) {
       elModalSource.textContent = `Auto • Saldo ${formatIndonesianShortDate(summary.modalAwalSourceDate)}`;
       elModalSource.classList.remove('hidden');
     } else if (!isAllBranchesMode() && summary.modalAwalSource === 'manual') {
