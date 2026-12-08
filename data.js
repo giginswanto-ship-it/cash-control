@@ -310,5 +310,6 @@ const DEFAULT_DENOMINATIONS_DATA = {
   c1000: 0,
   c500: 0,
   c200: 0,
-  c100: 0
+  c100: 0,
+  c1: 0
 };

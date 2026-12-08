@@ -231,6 +231,7 @@ async function ensureDatabaseSchema() {
           \`c500\` INT NOT NULL DEFAULT 0,
           \`c200\` INT NOT NULL DEFAULT 0,
           \`c100\` INT NOT NULL DEFAULT 0,
+          \`c1\` INT NOT NULL DEFAULT 0,
           \`total_amount\` DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
           \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           PRIMARY KEY (\`branch_id\`, \`date\`)
@@ -242,6 +243,9 @@ async function ensureDatabaseSchema() {
         await pool.query(
           `ALTER TABLE \`denominations\` ADD COLUMN \`branch_id\` VARCHAR(64) NOT NULL DEFAULT '${DEFAULT_BRANCH_ID}' FIRST, DROP PRIMARY KEY, ADD PRIMARY KEY (\`branch_id\`, \`date\`)`
         );
+      }
+      if (!denomCols.has('c1')) {
+        await pool.query('ALTER TABLE `denominations` ADD COLUMN `c1` INT NOT NULL DEFAULT 0 AFTER `c100`');
       }
 
       // 3. Tabel settings & categories
@@ -845,17 +849,18 @@ const server = http.createServer(async (req, res) => {
 
         const [branches] = await pool.query('SELECT * FROM branches ORDER BY is_active DESC, created_at ASC');
 
+        // Ambil transaksi hingga batas akhir periode agar saldo laci hari sebelumnya bisa dihitung otomatis
         let txWhere = '';
         const txParams = [];
         if (date) {
-          txWhere = 'WHERE date = ?';
+          txWhere = 'WHERE date <= ?';
           txParams.push(date);
         } else if (startDate && endDate) {
-          txWhere = 'WHERE date >= ? AND date <= ?';
-          txParams.push(startDate, endDate);
+          txWhere = 'WHERE date <= ?';
+          txParams.push(endDate);
         }
 
-        const [txRows] = await pool.query(`SELECT * FROM transactions ${txWhere}`, txParams);
+        const [allTxRows] = await pool.query(`SELECT * FROM transactions ${txWhere}`, txParams);
 
         let denomRows = [];
         if (date) {
@@ -871,14 +876,25 @@ const server = http.createServer(async (req, res) => {
           denomRows = dRows;
         }
 
-        const summaryList = branches.map(b => {
-          const bTx = txRows.filter(t => t.branch_id === b.id);
-          const modalTxs = bTx.filter(t => t.is_modal && t.is_cash);
-          const modalAwal = modalTxs.length > 0
-            ? modalTxs.reduce((s, t) => s + Number(t.amount_in || 0), 0)
-            : Number(b.default_modal_awal || 0);
+        const anchorDate = date || startDate || null;
+        const periodEndDate = date || endDate || null;
 
-          let tunai = 0, qris = 0, transfer = 0, kasKecil = 0, unverifiedCount = 0;
+        const summaryList = branches.map(b => {
+          const bAllTx = allTxRows.filter(t => t.branch_id === b.id);
+          const bTx = bAllTx.filter(t => {
+            if (date) return t.date === date;
+            if (startDate && endDate) return t.date >= startDate && t.date <= endDate;
+            return true;
+          });
+
+          const modalAwal = resolveBranchModalAwalSql(
+            bAllTx,
+            anchorDate,
+            periodEndDate,
+            Number(b.default_modal_awal || 0)
+          );
+
+          let tunai = 0, qris = 0, transfer = 0, kasKecil = 0, penarikanOwner = 0, unverifiedCount = 0;
           bTx.forEach(t => {
             if (!t.verified) unverifiedCount++;
             if (t.type === 'income' && !t.is_modal) {
@@ -887,12 +903,14 @@ const server = http.createServer(async (req, res) => {
               else if (t.channel === 'Transfer') transfer += val;
               else tunai += val;
             } else if (t.type === 'expense' && t.is_cash) {
-              kasKecil += Number(t.amount_out || 0);
+              const outVal = Number(t.amount_out || 0);
+              if (isOwnerWithdrawalRow(t)) penarikanOwner += outVal;
+              else kasKecil += outVal;
             }
           });
 
           const totalOmset = tunai + qris + transfer;
-          const saldoLaci = modalAwal + tunai - kasKecil;
+          const saldoLaci = modalAwal + tunai - kasKecil - penarikanOwner;
           const dMatch = denomRows.find(d => d.branch_id === b.id);
           const fisikLaci = dMatch ? Number(dMatch.total_amount || 0) : 0;
           const selisih = fisikLaci - saldoLaci;
@@ -909,6 +927,7 @@ const server = http.createServer(async (req, res) => {
             transfer,
             totalOmset,
             kasKecil,
+            penarikanOwner,
             saldoLaci,
             fisikLaci,
             selisih,
@@ -1642,7 +1661,7 @@ const server = http.createServer(async (req, res) => {
         if (!authUser) return;
 
         const body = await parseJsonBody(req);
-        const { date, amount, shift } = body;
+        const { date, amount, shift, resetToAuto, forceManualZero } = body;
         const val = Number(amount) || 0;
         if (!date) {
           sendJson(res, 400, { success: false, message: 'Tanggal wajib disertakan.' });
@@ -1668,16 +1687,19 @@ const server = http.createServer(async (req, res) => {
             [scope.branchId, date]
           );
 
-          if (val > 0) {
+          if (!resetToAuto && (val > 0 || forceManualZero)) {
+            const modalDesc = val === 0
+              ? 'Penyesuaian Modal Awal Manual (Rp 0)'
+              : 'Modal awal uang receh kasir di laci kas';
             await conn.query(
               `INSERT INTO transactions (id, branch_id, date, time, receipt_no, description, category, channel, type, is_cash, is_modal, amount_in, amount_out, verified, shift, cashier, created_by_id, created_by_name, verified_by)
-               VALUES (?, ?, ?, '08:00', 'MODAL-01', 'Modal awal uang receh kasir di laci kas', 'Modal Kerja Kas', 'Tunai', 'income', 1, 1, ?, 0, ?, ?, ?, ?, ?, ?)`,
-              [`tx-modal-${Date.now()}`, scope.branchId, date, val, isVerified, shift || 'Shift 1 / Pagi - Sore', authUser.fullName, authUser.id, authUser.fullName, verifiedBy]
+               VALUES (?, ?, ?, '08:00', 'MODAL-01', ?, 'Modal Kerja Kas', 'Tunai', 'income', 1, 1, ?, 0, ?, ?, ?, ?, ?, ?)`,
+              [`tx-modal-${Date.now()}`, scope.branchId, date, modalDesc, val, isVerified, shift || 'Shift 1 / Pagi - Sore', authUser.fullName, authUser.id, authUser.fullName, verifiedBy]
             );
           }
 
           await conn.commit();
-          sendJson(res, 200, { success: true, message: 'Modal awal berhasil disimpan ke SQL.' });
+          sendJson(res, 200, { success: true, message: resetToAuto ? 'Modal awal dikembalikan ke otomatis (saldo sebelumnya).' : 'Modal awal berhasil disimpan ke SQL.' });
         } catch (txErr) {
           await conn.rollback();
           throw txErr;
@@ -1707,7 +1729,7 @@ const server = http.createServer(async (req, res) => {
           const [rows] = await pool.query(
             `SELECT SUM(k100k) AS k100k, SUM(k50k) AS k50k, SUM(k20k) AS k20k, SUM(k10k) AS k10k,
                     SUM(k5k) AS k5k, SUM(k2k) AS k2k, SUM(k1k) AS k1k,
-                    SUM(c1000) AS c1000, SUM(c500) AS c500, SUM(c200) AS c200, SUM(c100) AS c100
+                    SUM(c1000) AS c1000, SUM(c500) AS c500, SUM(c200) AS c200, SUM(c100) AS c100, SUM(c1) AS c1
              FROM denominations WHERE date = ?`,
             [date]
           );
@@ -1718,7 +1740,7 @@ const server = http.createServer(async (req, res) => {
             data: hasData ? {
               k100k: Number(r.k100k) || 0, k50k: Number(r.k50k) || 0, k20k: Number(r.k20k) || 0,
               k10k: Number(r.k10k) || 0, k5k: Number(r.k5k) || 0, k2k: Number(r.k2k) || 0, k1k: Number(r.k1k) || 0,
-              c1000: Number(r.c1000) || 0, c500: Number(r.c500) || 0, c200: Number(r.c200) || 0, c100: Number(r.c100) || 0
+              c1000: Number(r.c1000) || 0, c500: Number(r.c500) || 0, c200: Number(r.c200) || 0, c100: Number(r.c100) || 0, c1: Number(r.c1) || 0
             } : null
           });
           return;
@@ -1732,7 +1754,7 @@ const server = http.createServer(async (req, res) => {
             data: {
               k100k: r.k100k, k50k: r.k50k, k20k: r.k20k, k10k: r.k10k,
               k5k: r.k5k, k2k: r.k2k, k1k: r.k1k,
-              c1000: r.c1000, c500: r.c500, c200: r.c200, c100: r.c100
+              c1000: r.c1000, c500: r.c500, c200: r.c200, c100: r.c100, c1: r.c1 || 0
             }
           });
         } else {
@@ -1760,12 +1782,12 @@ const server = http.createServer(async (req, res) => {
 
         const query = `
           INSERT INTO denominations 
-          (branch_id, date, k100k, k50k, k20k, k10k, k5k, k2k, k1k, c1000, c500, c200, c100, total_amount)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (branch_id, date, k100k, k50k, k20k, k10k, k5k, k2k, k1k, c1000, c500, c200, c100, c1, total_amount)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON DUPLICATE KEY UPDATE
             k100k = VALUES(k100k), k50k = VALUES(k50k), k20k = VALUES(k20k), k10k = VALUES(k10k),
             k5k = VALUES(k5k), k2k = VALUES(k2k), k1k = VALUES(k1k),
-            c1000 = VALUES(c1000), c500 = VALUES(c500), c200 = VALUES(c200), c100 = VALUES(c100),
+            c1000 = VALUES(c1000), c500 = VALUES(c500), c200 = VALUES(c200), c100 = VALUES(c100), c1 = VALUES(c1),
             total_amount = VALUES(total_amount)
         `;
 
@@ -1774,7 +1796,7 @@ const server = http.createServer(async (req, res) => {
           date,
           counts.k100k || 0, counts.k50k || 0, counts.k20k || 0, counts.k10k || 0,
           counts.k5k || 0, counts.k2k || 0, counts.k1k || 0,
-          counts.c1000 || 0, counts.c500 || 0, counts.c200 || 0, counts.c100 || 0,
+          counts.c1000 || 0, counts.c500 || 0, counts.c200 || 0, counts.c100 || 0, counts.c1 || 0,
           Number(total) || 0
         ]);
 
@@ -1938,7 +1960,7 @@ const server = http.createServer(async (req, res) => {
           const values = {
             k100k: 100000, k50k: 50000, k20k: 20000, k10k: 10000,
             k5k: 5000, k2k: 2000, k1k: 1000,
-            c1000: 1000, c500: 500, c200: 200, c100: 100
+            c1000: 1000, c500: 500, c200: 200, c100: 100, c1: 1
           };
           let denomTotal = 0;
           for (const k of Object.keys(values)) {
@@ -1946,18 +1968,18 @@ const server = http.createServer(async (req, res) => {
           }
           await pool.query(
             `INSERT INTO denominations
-             (branch_id, date, k100k, k50k, k20k, k10k, k5k, k2k, k1k, c1000, c500, c200, c100, total_amount)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (branch_id, date, k100k, k50k, k20k, k10k, k5k, k2k, k1k, c1000, c500, c200, c100, c1, total_amount)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE
                k100k = VALUES(k100k), k50k = VALUES(k50k), k20k = VALUES(k20k), k10k = VALUES(k10k),
                k5k = VALUES(k5k), k2k = VALUES(k2k), k1k = VALUES(k1k),
-               c1000 = VALUES(c1000), c500 = VALUES(c500), c200 = VALUES(c200), c100 = VALUES(c100),
+               c1000 = VALUES(c1000), c500 = VALUES(c500), c200 = VALUES(c200), c100 = VALUES(c100), c1 = VALUES(c1),
                total_amount = VALUES(total_amount)`,
             [
               scope.branchId, denominationDate,
               denominations.k100k || 0, denominations.k50k || 0, denominations.k20k || 0,
               denominations.k10k || 0, denominations.k5k || 0, denominations.k2k || 0, denominations.k1k || 0,
-              denominations.c1000 || 0, denominations.c500 || 0, denominations.c200 || 0, denominations.c100 || 0,
+              denominations.c1000 || 0, denominations.c500 || 0, denominations.c200 || 0, denominations.c100 || 0, denominations.c1 || 0,
               denomTotal
             ]
           );

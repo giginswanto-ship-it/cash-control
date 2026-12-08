@@ -488,7 +488,7 @@ function loadDataFromStorage() {
 
     const storedDenom = localStorage.getItem(STORAGE_KEYS.DENOMINATIONS);
     if (storedDenom) {
-      AppState.denominations = JSON.parse(storedDenom);
+      AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA, ...JSON.parse(storedDenom) };
     } else {
       AppState.denominations = { ...DEFAULT_DENOMINATIONS_DATA };
     }
@@ -496,7 +496,13 @@ function loadDataFromStorage() {
     const storedCat = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
     if (storedCat) {
       const parsedCat = JSON.parse(storedCat);
-      if (parsedCat.expense) AppState.expenseCategories = parsedCat.expense;
+      if (parsedCat.expense) {
+        AppState.expenseCategories = parsedCat.expense;
+        const defaultOwnerCat = DEFAULT_EXPENSE_CATEGORIES.find(c => c.id === 'exp_owner');
+        if (defaultOwnerCat && !AppState.expenseCategories.some(c => c.id === 'exp_owner' || String(c.name || '').toLowerCase() === 'tarik kas owner')) {
+          AppState.expenseCategories.push({ ...defaultOwnerCat });
+        }
+      }
       if (parsedCat.income) AppState.incomeCategories = parsedCat.income;
     }
   } catch (err) {
@@ -634,12 +640,18 @@ function computeLocalBranchesSummary() {
       return tx.date >= AppState.rangeStartDate && tx.date <= AppState.rangeEndDate;
     });
 
-    const modalTxs = bTx.filter(t => t.isModal && t.isCash);
-    const modalAwal = modalTxs.length > 0
-      ? modalTxs.reduce((s, t) => s + Number(t.amountIn || 0), 0)
-      : Number(b.defaultModalAwal || 0);
+    const modalInfo = resolveModalAwalForPeriod(
+      AppState.transactions,
+      b.id,
+      AppState.periodMode,
+      AppState.selectedDate,
+      AppState.rangeStartDate,
+      AppState.rangeEndDate,
+      Number(b.defaultModalAwal || 0)
+    );
+    const modalAwal = modalInfo.amount;
 
-    let tunai = 0, qris = 0, transfer = 0, kasKecil = 0, unverifiedCount = 0;
+    let tunai = 0, qris = 0, transfer = 0, kasKecil = 0, penarikanOwner = 0, unverifiedCount = 0;
     bTx.forEach(t => {
       if (!t.verified) unverifiedCount++;
       if (t.type === 'income' && !t.isModal) {
@@ -649,12 +661,14 @@ function computeLocalBranchesSummary() {
         else if (ch === 'Transfer') transfer += val;
         else tunai += val;
       } else if (t.type === 'expense' && t.isCash) {
-        kasKecil += Number(t.amountOut || 0);
+        const outVal = Number(t.amountOut || 0);
+        if (isOwnerWithdrawalTransaction(t)) penarikanOwner += outVal;
+        else kasKecil += outVal;
       }
     });
 
     const totalOmset = tunai + qris + transfer;
-    const saldoLaci = modalAwal + tunai - kasKecil;
+    const saldoLaci = modalAwal + tunai - kasKecil - penarikanOwner;
     return {
       branchId: b.id,
       code: b.code,
@@ -666,6 +680,7 @@ function computeLocalBranchesSummary() {
       transfer,
       totalOmset,
       kasKecil,
+      penarikanOwner,
       saldoLaci,
       fisikLaci: 0,
       selisih: -saldoLaci,
@@ -713,7 +728,10 @@ function renderAllBranchesOverview() {
       <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-violet-700">${formatRupiah(r.qris)}</td>
       <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-blue-700">${formatRupiah(r.transfer)}</td>
       <td class="py-3 px-3 text-right font-mono-num text-xs font-black text-slate-900">${formatRupiah(r.totalOmset)}</td>
-      <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-rose-600">${formatRupiah(r.kasKecil)}</td>
+      <td class="py-3 px-3 text-right font-mono-num text-xs font-bold text-rose-600">
+        <div>${formatRupiah(r.kasKecil)}</div>
+        ${Number(r.penarikanOwner || 0) > 0 ? `<div class="text-[10px] font-bold text-amber-700 mt-0.5">Owner: ${formatRupiah(r.penarikanOwner)}</div>` : ''}
+      </td>
       <td class="py-3 px-3 text-right font-mono-num text-xs font-black text-emerald-800 bg-slate-50">${formatRupiah(r.saldoLaci)}</td>
       <td class="py-3 px-3 text-right font-mono-num text-xs text-slate-700">${formatRupiah(r.fisikLaci)}</td>
       <td class="py-3 px-3 text-center">
@@ -1709,6 +1727,133 @@ function getTransactionChannel(tx) {
   return 'Tunai';
 }
 
+function isOwnerWithdrawalTransaction(tx) {
+  if (!tx || tx.type !== 'expense' || !tx.isCash) return false;
+  const cat = String(tx.category || '').trim().toLowerCase();
+  return cat === 'tarik kas owner' || cat.includes('tarik kas owner') || cat.includes('penarikan owner') || cat.includes('penarikan cash owner');
+}
+
+function calculatePreviousDayClosingBalance(transactions, branchId, targetDate, defaultModalAwal = 0) {
+  const priorTx = transactions.filter(tx => {
+    const txBranch = tx.branchId || DEFAULT_BRANCH_ID;
+    return txBranch === branchId && tx.date && tx.date < targetDate;
+  });
+
+  if (priorTx.length === 0) {
+    return {
+      saldo: Number(defaultModalAwal) || 0,
+      sourceDate: null,
+      hasPriorHistory: false
+    };
+  }
+
+  const byDate = new Map();
+  priorTx.forEach(tx => {
+    if (!byDate.has(tx.date)) byDate.set(tx.date, []);
+    byDate.get(tx.date).push(tx);
+  });
+
+  const sortedDates = Array.from(byDate.keys()).sort();
+  let runningSaldo = Number(defaultModalAwal) || 0;
+  let lastDate = null;
+
+  sortedDates.forEach(d => {
+    const dayTxs = byDate.get(d);
+    const modalTxs = dayTxs.filter(t => t.isModal && t.isCash);
+    const dayModal = modalTxs.length > 0
+      ? modalTxs.reduce((sum, t) => sum + Number(t.amountIn || 0), 0)
+      : runningSaldo;
+
+    let dayTunaiIn = 0;
+    let dayCashOut = 0;
+    dayTxs.forEach(t => {
+      if (t.type === 'income' && !t.isModal) {
+        const ch = getTransactionChannel(t);
+        if (ch !== 'QRIS' && ch !== 'Transfer') {
+          dayTunaiIn += Number(t.amountIn || 0);
+        }
+      } else if (t.type === 'expense' && t.isCash) {
+        dayCashOut += Number(t.amountOut || 0);
+      }
+    });
+
+    runningSaldo = dayModal + dayTunaiIn - dayCashOut;
+    lastDate = d;
+  });
+
+  return {
+    saldo: runningSaldo,
+    sourceDate: lastDate,
+    hasPriorHistory: true
+  };
+}
+
+function resolveModalAwalForPeriod(transactions, branchId, periodMode, selectedDate, rangeStartDate, rangeEndDate, defaultModalAwal = 0) {
+  const anchorDate = periodMode === 'day' ? selectedDate : rangeStartDate;
+  const prev = calculatePreviousDayClosingBalance(transactions, branchId, anchorDate, defaultModalAwal);
+
+  const anchorModalTxs = transactions.filter(tx =>
+    (tx.branchId || DEFAULT_BRANCH_ID) === branchId &&
+    tx.date === anchorDate &&
+    tx.isModal &&
+    tx.isCash
+  );
+
+  if (anchorModalTxs.length > 0) {
+    return {
+      amount: anchorModalTxs.reduce((sum, tx) => sum + Number(tx.amountIn || 0), 0),
+      source: 'manual',
+      sourceDate: anchorDate,
+      prevSaldo: prev.saldo,
+      prevDate: prev.sourceDate,
+      hasPriorHistory: prev.hasPriorHistory
+    };
+  }
+
+  if (prev.hasPriorHistory) {
+    return {
+      amount: prev.saldo,
+      source: 'auto',
+      sourceDate: prev.sourceDate,
+      prevSaldo: prev.saldo,
+      prevDate: prev.sourceDate,
+      hasPriorHistory: true
+    };
+  }
+
+  // Untuk rentang tanggal tanpa riwayat sebelumnya, cek apakah hari pertama bertransaksi dalam rentang memiliki modal manual
+  if (periodMode === 'range') {
+    const rangeTxs = transactions.filter(tx =>
+      (tx.branchId || DEFAULT_BRANCH_ID) === branchId &&
+      tx.date >= rangeStartDate &&
+      tx.date <= rangeEndDate
+    );
+    if (rangeTxs.length > 0) {
+      const earliestDate = rangeTxs.map(t => t.date).sort()[0];
+      const earliestModals = rangeTxs.filter(t => t.date === earliestDate && t.isModal && t.isCash);
+      if (earliestModals.length > 0) {
+        return {
+          amount: earliestModals.reduce((sum, tx) => sum + Number(tx.amountIn || 0), 0),
+          source: 'manual',
+          sourceDate: earliestDate,
+          prevSaldo: prev.saldo,
+          prevDate: null,
+          hasPriorHistory: false
+        };
+      }
+    }
+  }
+
+  return {
+    amount: Number(defaultModalAwal) || 0,
+    source: 'default',
+    sourceDate: null,
+    prevSaldo: prev.saldo,
+    prevDate: null,
+    hasPriorHistory: false
+  };
+}
+
 function calculateCashSummary() {
   if (isAllBranchesMode()) {
     const rows = (API_CONFIG.isOnline && AppState.allBranchesSummary.length > 0)
@@ -1720,12 +1865,14 @@ function calculateCashSummary() {
     const totalPemasukanQris = rows.reduce((s, r) => s + Number(r.qris || 0), 0);
     const totalPemasukanTransfer = rows.reduce((s, r) => s + Number(r.transfer || 0), 0);
     const totalPengeluaranKasKecil = rows.reduce((s, r) => s + Number(r.kasKecil || 0), 0);
+    const totalPenarikanOwner = rows.reduce((s, r) => s + Number(r.penarikanOwner || 0), 0);
+    const totalSemuaPengeluaranKas = totalPengeluaranKasKecil + totalPenarikanOwner;
     const totalFisikUangLaci = rows.reduce((s, r) => s + Number(r.fisikLaci || 0), 0);
     const transactionCount = rows.reduce((s, r) => s + Number(r.txCount || 0), 0);
 
     const totalPemasukanHariIni = totalPemasukanTunai + totalPemasukanQris + totalPemasukanTransfer;
     const totalMutasiMasukKas = saldoModalAwal + totalPemasukanTunai;
-    const saldoAkhirBukuKas = saldoModalAwal + totalPemasukanTunai - totalPengeluaranKasKecil;
+    const saldoAkhirBukuKas = saldoModalAwal + totalPemasukanTunai - totalSemuaPengeluaranKas;
     const selisihKasir = totalFisikUangLaci - saldoAkhirBukuKas;
 
     let statusSelisih = 'SEIMBANG';
@@ -1741,8 +1888,10 @@ function calculateCashSummary() {
     return {
       saldoModalAwal, totalPemasukanTunai, totalPemasukanQris, totalPemasukanTransfer,
       totalPemasukanHariIni, totalMutasiMasukKas, totalPengeluaranKasKecil,
+      totalPenarikanOwner, totalSemuaPengeluaranKas,
       saldoAkhirBukuKas, totalFisikUangLaci, selisihKasir,
-      statusSelisih, statusBadgeClass, transactionCount
+      statusSelisih, statusBadgeClass, transactionCount,
+      modalAwalSource: 'default', modalAwalSourceDate: null, hasPriorHistory: false, prevDaySaldo: 0
     };
   }
 
@@ -1755,14 +1904,23 @@ function calculateCashSummary() {
     }
   });
 
-  const modalTxList = activeTxList.filter(tx => tx.isModal && tx.isCash);
-  const saldoModalAwal = modalTxList.length > 0
-    ? modalTxList.reduce((sum, tx) => sum + Number(tx.amountIn || 0), 0)
-    : Number(AppState.modalAwal || 0);
+  const branchDefaultModal = Number(AppState.shopProfile.defaultModalAwal ?? AppState.modalAwal ?? 0);
+  const modalInfo = resolveModalAwalForPeriod(
+    AppState.transactions,
+    AppState.activeBranchId,
+    AppState.periodMode,
+    AppState.selectedDate,
+    AppState.rangeStartDate,
+    AppState.rangeEndDate,
+    branchDefaultModal
+  );
+  const saldoModalAwal = modalInfo.amount;
 
   let totalPemasukanTunai = 0;
   let totalPemasukanQris = 0;
   let totalPemasukanTransfer = 0;
+  let totalPengeluaranKasKecil = 0;
+  let totalPenarikanOwner = 0;
 
   activeTxList.forEach(tx => {
     if (tx.type === 'income' && !tx.isModal) {
@@ -1775,17 +1933,21 @@ function calculateCashSummary() {
       } else {
         totalPemasukanTunai += val;
       }
+    } else if (tx.isCash && tx.type === 'expense') {
+      const outVal = Number(tx.amountOut || 0);
+      if (isOwnerWithdrawalTransaction(tx)) {
+        totalPenarikanOwner += outVal;
+      } else {
+        totalPengeluaranKasKecil += outVal;
+      }
     }
   });
 
   const totalPemasukanHariIni = totalPemasukanTunai + totalPemasukanQris + totalPemasukanTransfer;
   const totalMutasiMasukKas = saldoModalAwal + totalPemasukanTunai;
+  const totalSemuaPengeluaranKas = totalPengeluaranKasKecil + totalPenarikanOwner;
 
-  const totalPengeluaranKasKecil = activeTxList
-    .filter(tx => tx.isCash && tx.type === 'expense')
-    .reduce((sum, tx) => sum + Number(tx.amountOut || 0), 0);
-
-  const saldoAkhirBukuKas = saldoModalAwal + totalPemasukanTunai - totalPengeluaranKasKecil;
+  const saldoAkhirBukuKas = saldoModalAwal + totalPemasukanTunai - totalSemuaPengeluaranKas;
   const totalFisikUangLaci = calculateDenominationsTotal(AppState.denominations);
   const selisihKasir = totalFisikUangLaci - saldoAkhirBukuKas;
 
@@ -1807,12 +1969,18 @@ function calculateCashSummary() {
     totalPemasukanHariIni,
     totalMutasiMasukKas,
     totalPengeluaranKasKecil,
+    totalPenarikanOwner,
+    totalSemuaPengeluaranKas,
     saldoAkhirBukuKas,
     totalFisikUangLaci,
     selisihKasir,
     statusSelisih,
     statusBadgeClass,
-    transactionCount: activeTxList.length
+    transactionCount: activeTxList.length,
+    modalAwalSource: modalInfo.source,
+    modalAwalSourceDate: modalInfo.sourceDate,
+    hasPriorHistory: modalInfo.hasPriorHistory,
+    prevDaySaldo: modalInfo.prevSaldo
   };
 }
 
@@ -1820,7 +1988,7 @@ function calculateDenominationsTotal(denom) {
   const values = {
     k100k: 100000, k50k: 50000, k20k: 20000, k10k: 10000,
     k5k: 5000, k2k: 2000, k1k: 1000,
-    c1000: 1000, c500: 500, c200: 200, c100: 100
+    c1000: 1000, c500: 500, c200: 200, c100: 100, c1: 1
   };
 
   let total = 0;
@@ -1873,6 +2041,37 @@ function renderHeroCards(summary) {
   document.getElementById('heroTunaiMasuk').textContent = `(+) ${formatRupiah(summary.totalPemasukanTunai)}`;
   document.getElementById('heroPengeluaranKasKecil').textContent = `(-) ${formatRupiah(summary.totalPengeluaranKasKecil)}`;
 
+  const elModalSource = document.getElementById('heroModalAwalSource');
+  if (elModalSource) {
+    if (!isAllBranchesMode() && summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate) {
+      elModalSource.textContent = `Auto • Saldo ${formatIndonesianShortDate(summary.modalAwalSourceDate)}`;
+      elModalSource.classList.remove('hidden');
+    } else if (!isAllBranchesMode() && summary.modalAwalSource === 'manual') {
+      elModalSource.textContent = 'Diatur manual';
+      elModalSource.classList.remove('hidden');
+    } else {
+      elModalSource.classList.add('hidden');
+    }
+  }
+
+  const elFormulaGrid = document.getElementById('heroFormulaGrid');
+  const elOwnerBox = document.getElementById('heroPenarikanOwnerBox');
+  const elOwnerVal = document.getElementById('heroPenarikanOwner');
+  const hasOwnerWithdrawal = Number(summary.totalPenarikanOwner || 0) > 0;
+
+  if (elOwnerVal) {
+    elOwnerVal.textContent = `(-) ${formatRupiah(summary.totalPenarikanOwner || 0)}`;
+  }
+  if (elOwnerBox) {
+    if (hasOwnerWithdrawal) elOwnerBox.classList.remove('hidden');
+    else elOwnerBox.classList.add('hidden');
+  }
+  if (elFormulaGrid) {
+    elFormulaGrid.className = hasOwnerWithdrawal
+      ? 'grid grid-cols-2 sm:grid-cols-4 gap-2 mt-5 pt-4 border-t border-slate-700/60 text-xs'
+      : 'grid grid-cols-3 gap-2 mt-5 pt-4 border-t border-slate-700/60 text-xs';
+  }
+
   const elTotalPemasukan = document.getElementById('cardTotalPemasukanDisplay');
   const elIncomeTunai = document.getElementById('cardIncomeTunaiDisplay');
   const elIncomeQris = document.getElementById('cardIncomeQrisDisplay');
@@ -1886,7 +2085,33 @@ function renderHeroCards(summary) {
 
 function renderSummaryRecapBoxes(summary) {
   document.getElementById('recapModalAwal').textContent = formatRupiah(summary.saldoModalAwal);
+  const elModalBadge = document.getElementById('recapModalAwalBadge');
+  if (elModalBadge) {
+    if (!isAllBranchesMode() && summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate) {
+      elModalBadge.textContent = `Auto Saldo ${formatIndonesianShortDate(summary.modalAwalSourceDate)}`;
+      elModalBadge.classList.remove('hidden');
+    } else {
+      elModalBadge.classList.add('hidden');
+    }
+  }
+
   document.getElementById('recapPenjualanTunai').textContent = `(+) ${formatRupiah(summary.totalPemasukanTunai)}`;
+
+  const hasOwnerWithdrawal = Number(summary.totalPenarikanOwner || 0) > 0;
+  const elOwnerRow = document.getElementById('recapPenarikanOwnerRow');
+  const elOwnerRecap = document.getElementById('recapPenarikanOwner');
+  const elFormulaLabel = document.getElementById('recapSaldoAkhirFormulaLabel');
+  if (elOwnerRecap) elOwnerRecap.textContent = `(-) ${formatRupiah(summary.totalPenarikanOwner || 0)}`;
+  if (elOwnerRow) {
+    if (hasOwnerWithdrawal) elOwnerRow.classList.remove('hidden');
+    else elOwnerRow.classList.add('hidden');
+  }
+  if (elFormulaLabel) {
+    elFormulaLabel.textContent = hasOwnerWithdrawal
+      ? 'E. SALDO AKHIR BUKU KAS (A + B - C - D)'
+      : 'E. SALDO AKHIR BUKU KAS (A + B - D)';
+  }
+
   document.getElementById('recapPemasukanQris').textContent = formatRupiah(summary.totalPemasukanQris);
   document.getElementById('recapPemasukanTransfer').textContent = formatRupiah(summary.totalPemasukanTransfer);
   document.getElementById('recapGrandTotalPemasukan').textContent = formatRupiah(summary.totalPemasukanHariIni);
@@ -1910,7 +2135,7 @@ function renderSummaryRecapBoxes(summary) {
   }`;
 
   document.getElementById('tableTotalMasuk').textContent = formatRupiah(summary.totalMutasiMasukKas);
-  document.getElementById('tableTotalKeluar').textContent = formatRupiah(summary.totalPengeluaranKasKecil);
+  document.getElementById('tableTotalKeluar').textContent = formatRupiah(summary.totalSemuaPengeluaranKas ?? summary.totalPengeluaranKasKecil);
 }
 
 function getActiveOperatorName() {
@@ -1996,7 +2221,9 @@ function renderHeaderMetadata() {
 function renderTransactionTable() {
   const tbody = document.getElementById('transactionTableBody');
   const emptyState = document.getElementById('tableEmptyState');
+  const emptyAutoHint = document.getElementById('tableEmptyAutoModalHint');
   const countBadge = document.getElementById('txCountBadge');
+  const summary = calculateCashSummary();
   
   const transactions = getFilteredTransactions();
   if (countBadge) countBadge.textContent = `${transactions.length} Baris`;
@@ -2004,16 +2231,87 @@ function renderTransactionTable() {
   if (transactions.length === 0) {
     tbody.innerHTML = '';
     emptyState.classList.remove('hidden');
+    if (emptyAutoHint) {
+      if (!isAllBranchesMode() && summary.modalAwalSource === 'auto' && summary.saldoModalAwal !== 0) {
+        emptyAutoHint.innerHTML = `<i class="fa-solid fa-vault mr-1"></i>Modal Kas Awal hari ini otomatis terisi <strong>${formatRupiah(summary.saldoModalAwal)}</strong> dari Saldo Tunai (Laci) tgl ${escapeHtml(formatIndonesianShortDate(summary.modalAwalSourceDate))}.`;
+        emptyAutoHint.classList.remove('hidden');
+      } else {
+        emptyAutoHint.classList.add('hidden');
+      }
+    }
     return;
   }
 
   emptyState.classList.add('hidden');
-  transactions.sort((a, b) => (a.time || '00:00').localeCompare(b.time || '00:00'));
+  if (emptyAutoHint) emptyAutoHint.classList.add('hidden');
+  transactions.sort((a, b) => {
+    const dateCmp = (a.date || '').localeCompare(b.date || '');
+    if (dateCmp !== 0) return dateCmp;
+    const modalCmp = (a.isModal ? 0 : 1) - (b.isModal ? 0 : 1);
+    if (modalCmp !== 0) return modalCmp;
+    return (a.time || '00:00').localeCompare(b.time || '00:00');
+  });
 
   let html = '';
-  let runningBalance = 0;
+  const hasModalRowInTable = transactions.some(tx => tx.isModal && tx.isCash);
+  let runningBalance = hasModalRowInTable ? 0 : Number(summary.saldoModalAwal || 0);
   const mgr = isManager();
   const showBranchTag = isAllBranchesMode();
+
+  const canShowAutoOpeningRow = !hasModalRowInTable &&
+    summary.saldoModalAwal !== 0 &&
+    AppState.filter.type !== 'expense' &&
+    AppState.filter.channel !== 'QRIS' &&
+    AppState.filter.channel !== 'Transfer' &&
+    !AppState.filter.keyword;
+
+  if (canShowAutoOpeningRow) {
+    const sourceLabel = summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate
+      ? `Otomatis dari Saldo Tunai (Laci) ${formatIndonesianShortDate(summary.modalAwalSourceDate)}`
+      : 'Saldo Modal Awal Cabang';
+    html += `
+      <tr class="border-b border-sky-200/80 bg-sky-50/60">
+        <td class="py-2.5 px-3 text-center font-bold text-sky-600 font-mono-num text-xs">•</td>
+        <td class="py-2.5 px-3 text-center text-sky-700 font-mono-num text-xs font-semibold whitespace-nowrap">
+          <i class="fa-solid fa-clock-rotate-left text-sky-500 mr-1 text-[10px]"></i>AWAL
+        </td>
+        <td class="py-2.5 px-3 font-mono-num text-xs font-bold text-sky-900 whitespace-nowrap">
+          <span class="px-2 py-0.5 rounded bg-sky-100 border border-sky-200">AUTO-MODAL</span>
+        </td>
+        <td class="py-2.5 px-3 text-sky-950 text-xs">
+          <div class="font-bold flex items-center gap-1.5 flex-wrap">
+            <span>Modal Kas Awal (${escapeHtml(sourceLabel)})</span>
+            <span class="px-2 py-0.2 rounded-full text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200">Otomatis</span>
+          </div>
+        </td>
+        <td class="py-2.5 px-3 whitespace-nowrap">
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-100 text-sky-800 border border-sky-200">
+            <i class="fa-solid fa-vault text-[10px]"></i>
+            Modal Kerja Kas
+          </span>
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-xs font-bold text-sky-700 whitespace-nowrap">
+          ${formatRupiah(summary.saldoModalAwal)}
+        </td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-xs text-slate-400 whitespace-nowrap">-</td>
+        <td class="py-2.5 px-3 text-right font-mono-num text-xs font-black text-sky-900 bg-sky-100/50 whitespace-nowrap">
+          ${formatRupiah(runningBalance)}
+        </td>
+        <td class="py-2.5 px-3 text-center whitespace-nowrap">
+          <span class="inline-flex items-center justify-center w-7 h-7 rounded-lg border bg-sky-100 border-sky-200 text-sky-700" title="Otomatis dari saldo hari sebelumnya">
+            <i class="fa-solid fa-link text-[11px]"></i>
+          </span>
+        </td>
+        <td class="py-2.5 px-3 text-center whitespace-nowrap">
+          ${!showBranchTag ? `
+            <button onclick="openSetModalAwal()" title="Sesuaikan Modal Awal Manual" class="p-1.5 text-sky-600 hover:text-sky-800 hover:bg-sky-100 rounded transition">
+              <i class="fa-regular fa-pen-to-square text-xs"></i>
+            </button>
+          ` : `<span class="text-slate-300 text-xs">-</span>`}
+        </td>
+      </tr>
+    `;
+  }
 
   transactions.forEach((tx, index) => {
     if (tx.isCash) {
@@ -2120,6 +2418,7 @@ function getCategoryBadgeColor(catName, type) {
     if (catName === 'Modal Kerja Kas') return 'bg-sky-100 text-sky-800 border border-sky-200';
     return 'bg-emerald-100 text-emerald-800 border border-emerald-200';
   } else {
+    if (catName === 'Tarik Kas Owner') return 'bg-amber-100 text-amber-900 border border-amber-300';
     if (catName === 'Finishing Produksi') return 'bg-amber-100 text-amber-800 border border-amber-200';
     if (catName === 'Kebutuhan Darurat Cetak') return 'bg-orange-100 text-orange-800 border border-orange-200';
     if (catName === 'Perawatan Mesin') return 'bg-indigo-100 text-indigo-800 border border-indigo-200';
@@ -2442,13 +2741,87 @@ function openSetModalAwal() {
 
 function syncModalAwalValueForDate(targetDate) {
   if (!targetDate) targetDate = AppState.selectedDate;
+  const branchDefaultModal = Number(AppState.shopProfile.defaultModalAwal ?? AppState.modalAwal ?? 0);
   const existingModal = AppState.transactions.find(tx =>
     (tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId && tx.date === targetDate && tx.isModal
   );
+  const prev = calculatePreviousDayClosingBalance(
+    AppState.transactions,
+    AppState.activeBranchId,
+    targetDate,
+    branchDefaultModal
+  );
+
   const input = document.getElementById('setModalAwalInput');
   if (input) {
-    input.value = existingModal ? existingModal.amountIn : (AppState.shopProfile.defaultModalAwal || 0);
+    input.value = existingModal
+      ? Number(existingModal.amountIn || 0)
+      : (prev.hasPriorHistory ? prev.saldo : branchDefaultModal);
   }
+
+  const prevSaldoEl = document.getElementById('modalAwalPrevSaldoText');
+  const prevHintEl = document.getElementById('modalAwalPrevDateHint');
+  const resetBtn = document.getElementById('btnResetModalAwalAuto');
+
+  if (prevSaldoEl) {
+    prevSaldoEl.textContent = formatRupiah(prev.saldo);
+  }
+  if (prevHintEl) {
+    if (prev.hasPriorHistory && prev.sourceDate) {
+      prevHintEl.textContent = existingModal
+        ? `Saat ini menggunakan angka manual. Saldo Tunai (Laci) terakhir pada ${formatIndonesianDate(prev.sourceDate)} adalah ${formatRupiah(prev.saldo)}.`
+        : `Otomatis mengikuti Saldo Tunai (Laci) pada ${formatIndonesianDate(prev.sourceDate)}.`;
+    } else {
+      prevHintEl.textContent = 'Belum ada transaksi pada hari sebelumnya. Menggunakan default modal awal cabang.';
+    }
+  }
+  if (resetBtn) {
+    if (existingModal && prev.hasPriorHistory) {
+      resetBtn.classList.remove('hidden');
+    } else {
+      resetBtn.classList.add('hidden');
+    }
+  }
+}
+
+async function handleResetModalAwalToAuto() {
+  if (!AppState.currentUser || !requireSpecificBranch('mengatur modal awal')) return;
+  const dateInput = document.getElementById('setModalAwalDateInput');
+  const targetDate = (dateInput && dateInput.value) ? dateInput.value : AppState.selectedDate;
+
+  AppState.transactions = AppState.transactions.filter(tx => !(
+    (tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId &&
+    tx.date === targetDate &&
+    tx.isModal
+  ));
+  saveTransactionsToStorage();
+  closeModal('modalAwalDialog');
+
+  if (API_CONFIG.isOnline) {
+    await apiFetch('/transactions/set-modal-awal', {
+      method: 'POST',
+      body: JSON.stringify({
+        branchId: AppState.activeBranchId,
+        date: targetDate,
+        amount: 0,
+        resetToAuto: true,
+        shift: AppState.shift,
+        cashier: getActiveOperatorName()
+      })
+    }).catch(e => console.warn('Gagal reset modal awal otomatis di SQL:', e));
+  }
+
+  if (AppState.periodMode === 'day' && AppState.selectedDate !== targetDate) {
+    AppState.selectedDate = targetDate;
+    const filterDateInput = document.getElementById('filterDateInput');
+    if (filterDateInput) filterDateInput.value = targetDate;
+    await loadDenominationsFromSql(targetDate);
+  }
+
+  renderAll();
+  const branchDefaultModal = Number(AppState.shopProfile.defaultModalAwal ?? AppState.modalAwal ?? 0);
+  const prev = calculatePreviousDayClosingBalance(AppState.transactions, AppState.activeBranchId, targetDate, branchDefaultModal);
+  showToast(`Modal awal [${formatIndonesianShortDate(targetDate)}] kembali otomatis mengikuti Saldo Kemarin (${formatRupiah(prev.saldo)})`, 'success');
 }
 
 async function handleSaveModalAwal(event) {
@@ -2459,25 +2832,38 @@ async function handleSaveModalAwal(event) {
   const targetDate = (dateInput && dateInput.value) ? dateInput.value : AppState.selectedDate;
   const val = Number(document.getElementById('setModalAwalInput').value) || 0;
 
-  AppState.modalAwal = val;
-  AppState.shopProfile.defaultModalAwal = val;
   const mgr = isManager();
   const actorName = getActiveOperatorName();
   const brObj = getActiveBranchObj();
+  const branchDefaultModal = Number(AppState.shopProfile.defaultModalAwal ?? AppState.modalAwal ?? 0);
+  const prev = calculatePreviousDayClosingBalance(
+    AppState.transactions,
+    AppState.activeBranchId,
+    targetDate,
+    branchDefaultModal
+  );
+  const autoValue = prev.hasPriorHistory ? prev.saldo : branchDefaultModal;
+  const shouldUseAuto = val === autoValue;
 
   const existingModal = AppState.transactions.find(tx =>
     (tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId && tx.date === targetDate && tx.isModal
   );
-  if (existingModal) {
-    if (val > 0) {
-      existingModal.amountIn = val;
-      existingModal.cashier = actorName;
-      existingModal.createdById = AppState.currentUser.id;
-      existingModal.createdByName = actorName;
-    } else {
-      AppState.transactions = AppState.transactions.filter(t => t.id !== existingModal.id);
-    }
-  } else if (val > 0) {
+
+  if (shouldUseAuto) {
+    AppState.transactions = AppState.transactions.filter(tx => !(
+      (tx.branchId || DEFAULT_BRANCH_ID) === AppState.activeBranchId &&
+      tx.date === targetDate &&
+      tx.isModal
+    ));
+  } else if (existingModal) {
+    existingModal.amountIn = val;
+    existingModal.description = val === 0
+      ? 'Penyesuaian Modal Awal Manual (Rp 0)'
+      : 'Modal awal uang receh kasir di laci kas';
+    existingModal.cashier = actorName;
+    existingModal.createdById = AppState.currentUser.id;
+    existingModal.createdByName = actorName;
+  } else {
     AppState.transactions.unshift({
       id: `tx-modal-${Date.now()}`,
       branchId: AppState.activeBranchId,
@@ -2486,7 +2872,9 @@ async function handleSaveModalAwal(event) {
       time: '08:00',
       date: targetDate,
       receiptNo: 'MODAL-01',
-      description: 'Modal awal uang receh kasir di laci kas',
+      description: val === 0
+        ? 'Penyesuaian Modal Awal Manual (Rp 0)'
+        : 'Modal awal uang receh kasir di laci kas',
       category: 'Modal Kerja Kas',
       channel: 'Tunai',
       type: 'income',
@@ -2504,7 +2892,6 @@ async function handleSaveModalAwal(event) {
   }
 
   saveTransactionsToStorage();
-  if (mgr) saveSettingsToStorage();
   closeModal('modalAwalDialog');
 
   if (API_CONFIG.isOnline) {
@@ -2514,6 +2901,8 @@ async function handleSaveModalAwal(event) {
         branchId: AppState.activeBranchId,
         date: targetDate,
         amount: val,
+        resetToAuto: shouldUseAuto,
+        forceManualZero: !shouldUseAuto && val === 0,
         shift: AppState.shift,
         cashier: actorName
       })
@@ -2528,7 +2917,12 @@ async function handleSaveModalAwal(event) {
   }
 
   renderAll();
-  showToast(`Modal awal [${formatIndonesianShortDate(targetDate)}] diatur: ${formatRupiah(val)}`, 'success');
+  showToast(
+    shouldUseAuto && prev.hasPriorHistory
+      ? `Modal awal [${formatIndonesianShortDate(targetDate)}] otomatis mengikuti Saldo Kemarin: ${formatRupiah(val)}`
+      : `Modal awal [${formatIndonesianShortDate(targetDate)}] diatur manual: ${formatRupiah(val)}`,
+    'success'
+  );
 }
 
 // ==============================================================================
@@ -2910,9 +3304,10 @@ async function handleSopOverrideWithPin() {
 
 function openCashCalculatorModal() {
   if (!requireSpecificBranch('menghitung fisik uang laci')) return;
-  for (const key in AppState.denominations) {
+  const mergedDenom = { ...DEFAULT_DENOMINATIONS_DATA, ...AppState.denominations };
+  for (const key in mergedDenom) {
     const input = document.getElementById(`denom_${key}`);
-    if (input) input.value = AppState.denominations[key] || 0;
+    if (input) input.value = mergedDenom[key] || 0;
   }
   calculateDenominationsLive();
   openModal('cashCalculatorModal');
@@ -2920,7 +3315,7 @@ function openCashCalculatorModal() {
 
 function calculateDenominationsLive() {
   const tempDenom = {};
-  const keys = ['k100k', 'k50k', 'k20k', 'k10k', 'k5k', 'k2k', 'k1k', 'c1000', 'c500', 'c200', 'c100'];
+  const keys = ['k100k', 'k50k', 'k20k', 'k10k', 'k5k', 'k2k', 'k1k', 'c1000', 'c500', 'c200', 'c100', 'c1'];
   
   keys.forEach(key => {
     const input = document.getElementById(`denom_${key}`);
@@ -2957,14 +3352,14 @@ function getDenominationValue(key) {
   const dict = {
     k100k: 100000, k50k: 50000, k20k: 20000, k10k: 10000,
     k5k: 5000, k2k: 2000, k1k: 1000,
-    c1000: 1000, c500: 500, c200: 200, c100: 100
+    c1000: 1000, c500: 500, c200: 200, c100: 100, c1: 1
   };
   return dict[key] || 0;
 }
 
 function saveDenominationsModal() {
   if (!requireSpecificBranch('menyimpan hitungan fisik laci')) return;
-  const keys = ['k100k', 'k50k', 'k20k', 'k10k', 'k5k', 'k2k', 'k1k', 'c1000', 'c500', 'c200', 'c100'];
+  const keys = ['k100k', 'k50k', 'k20k', 'k10k', 'k5k', 'k2k', 'k1k', 'c1000', 'c500', 'c200', 'c100', 'c1'];
   keys.forEach(key => {
     const input = document.getElementById(`denom_${key}`);
     AppState.denominations[key] = input ? Math.max(0, parseInt(input.value) || 0) : 0;
@@ -3220,7 +3615,7 @@ function printSopFormA4() {
           <tr style="background: #e2e8f0; font-weight: bold; font-size: 8pt;">
             <td colspan="5" style="padding: 6px; border: 1px solid #334155; text-align: right;">TOTAL MUTASI HARI INI</td>
             <td style="padding: 6px; border: 1px solid #334155; text-align: right;">Rp ${formatNumberOnly(summary.totalMutasiMasukKas)}</td>
-            <td style="padding: 6px; border: 1px solid #334155; text-align: right;">Rp ${formatNumberOnly(summary.totalPengeluaranKasKecil)}</td>
+            <td style="padding: 6px; border: 1px solid #334155; text-align: right;">Rp ${formatNumberOnly(summary.totalSemuaPengeluaranKas ?? summary.totalPengeluaranKasKecil)}</td>
             <td style="border: 1px solid #334155;"></td>
           </tr>
         </tfoot>
@@ -3235,19 +3630,25 @@ function printSopFormA4() {
               </div>
               <table style="width: 100%; font-size: 7.5pt; line-height: 1.5;">
                 <tr>
-                  <td>A. Saldo Modal Kas Awal</td>
+                  <td>A. Saldo Modal Kas Awal${summary.modalAwalSource === 'auto' && summary.modalAwalSourceDate ? ` (Auto ${formatIndonesianShortDate(summary.modalAwalSourceDate)})` : ''}</td>
                   <td style="text-align: right; font-weight: bold;">Rp ${formatNumberOnly(summary.saldoModalAwal)}</td>
                 </tr>
                 <tr>
                   <td>B. Total Pemasukan Tunai Laci</td>
                   <td style="text-align: right; font-weight: bold;">(+) Rp ${formatNumberOnly(summary.totalPemasukanTunai)}</td>
                 </tr>
+                ${Number(summary.totalPenarikanOwner || 0) > 0 ? `
+                <tr>
+                  <td>C. Total Penarikan Cash Owner</td>
+                  <td style="text-align: right; font-weight: bold;">(-) Rp ${formatNumberOnly(summary.totalPenarikanOwner)}</td>
+                </tr>
+                ` : ''}
                 <tr>
                   <td>D. Total Pengeluaran Kas Kecil (&lt;250rb)</td>
                   <td style="text-align: right; font-weight: bold;">(-) Rp ${formatNumberOnly(summary.totalPengeluaranKasKecil)}</td>
                 </tr>
                 <tr style="border-top: 1px dashed #64748b; font-weight: bold;">
-                  <td style="padding-top: 3px;">E. SALDO AKHIR BUKU KAS (A + B - D)</td>
+                  <td style="padding-top: 3px;">E. SALDO AKHIR BUKU KAS (${Number(summary.totalPenarikanOwner || 0) > 0 ? 'A + B - C - D' : 'A + B - D'})</td>
                   <td style="padding-top: 3px; text-align: right; font-size: 8.5pt;">Rp ${formatNumberOnly(summary.saldoAkhirBukuKas)}</td>
                 </tr>
                 <tr>
@@ -3365,6 +3766,12 @@ function printThermalReceipt() {
         <span>(-) Kas Kecil:</span>
         <span>${formatRupiah(summary.totalPengeluaranKasKecil)}</span>
       </div>
+      ${Number(summary.totalPenarikanOwner || 0) > 0 ? `
+      <div style="display: flex; justify-content: space-between;">
+        <span>(-) Tarik Cash Owner:</span>
+        <span>${formatRupiah(summary.totalPenarikanOwner)}</span>
+      </div>
+      ` : ''}
       <div class="thermal-divider"></div>
       <div style="display: flex; justify-content: space-between; font-weight: 900; font-size: 9.5pt;">
         <span>SALDO TUNAI LACI:</span>
@@ -3419,6 +3826,9 @@ function exportToExcel() {
   csvContent += `REKAPITULASI POSISI KAS LACI\n`;
   csvContent += `A. Saldo Modal Kas Awal:;${summary.saldoModalAwal}\n`;
   csvContent += `B. Total Pemasukan Tunai:;${summary.totalPemasukanTunai}\n`;
+  if (Number(summary.totalPenarikanOwner || 0) > 0) {
+    csvContent += `C. Total Penarikan Cash Owner:;${summary.totalPenarikanOwner}\n`;
+  }
   csvContent += `D. Total Kas Kecil (<250rb):;${summary.totalPengeluaranKasKecil}\n`;
   csvContent += `E. SALDO AKHIR BUKU KAS:;${summary.saldoAkhirBukuKas}\n`;
   csvContent += `F. Total Fisik Laci:;${summary.totalFisikUangLaci}\n`;

@@ -227,21 +227,26 @@
         </div>
 
         <!-- Mini Formula Breakdown inside Hero 1 -->
-        <div class="grid grid-cols-3 gap-2 mt-5 pt-4 border-t border-slate-700/60 text-xs">
-          <div onclick="openSetModalAwal()" class="bg-slate-900/60 rounded-xl p-2.5 border border-slate-700/50 hover:border-sky-400 cursor-pointer transition" title="Klik untuk atur modal awal">
-            <div class="text-[10px] uppercase font-bold text-slate-400 flex items-center justify-between">
-              <span>Modal Kas Awal</span>
-              <i class="fa-solid fa-pen text-[9px] text-sky-400"></i>
+        <div id="heroFormulaGrid" class="grid grid-cols-3 gap-2 mt-5 pt-4 border-t border-slate-700/60 text-xs">
+          <div onclick="openSetModalAwal()" class="bg-slate-900/60 rounded-xl p-2.5 border border-slate-700/50 hover:border-sky-400 cursor-pointer transition" title="Klik untuk atur modal awal (Otomatis dari Saldo Tunai Laci sehari sebelumnya)">
+            <div class="text-[10px] uppercase font-bold text-slate-400 flex items-center justify-between gap-1">
+              <span class="truncate">Modal Kas Awal</span>
+              <i class="fa-solid fa-pen text-[9px] text-sky-400 flex-shrink-0"></i>
             </div>
-            <div class="text-sm font-black font-mono-num text-sky-400 mt-0.5" id="heroModalAwal">Rp 0</div>
+            <div class="text-sm font-black font-mono-num text-sky-400 mt-0.5 truncate" id="heroModalAwal">Rp 0</div>
+            <div id="heroModalAwalSource" class="hidden text-[9px] text-sky-300/80 mt-0.5 truncate">Auto dr kemarin</div>
           </div>
           <div class="bg-slate-900/60 rounded-xl p-2.5 border border-slate-700/50">
-            <div class="text-[10px] uppercase font-bold text-emerald-400">Masuk Tunai (+)</div>
-            <div class="text-sm font-black font-mono-num text-emerald-400 mt-0.5" id="heroTunaiMasuk">(+) Rp 0</div>
+            <div class="text-[10px] uppercase font-bold text-emerald-400 truncate">Masuk Tunai (+)</div>
+            <div class="text-sm font-black font-mono-num text-emerald-400 mt-0.5 truncate" id="heroTunaiMasuk">(+) Rp 0</div>
           </div>
           <div class="bg-slate-900/60 rounded-xl p-2.5 border border-slate-700/50">
-            <div class="text-[10px] uppercase font-bold text-rose-400">Kas Kecil (-)</div>
-            <div class="text-sm font-black font-mono-num text-rose-400 mt-0.5" id="heroPengeluaranKasKecil">(-) Rp 0</div>
+            <div class="text-[10px] uppercase font-bold text-rose-400 truncate">Kas Kecil (-)</div>
+            <div class="text-sm font-black font-mono-num text-rose-400 mt-0.5 truncate" id="heroPengeluaranKasKecil">(-) Rp 0</div>
+          </div>
+          <div id="heroPenarikanOwnerBox" class="hidden bg-amber-950/40 rounded-xl p-2.5 border border-amber-500/40" title="Total penarikan uang tunai laci oleh Owner hari ini">
+            <div class="text-[10px] uppercase font-bold text-amber-300 truncate">Tarik Cash Owner (-)</div>
+            <div class="text-sm font-black font-mono-num text-amber-300 mt-0.5 truncate" id="heroPenarikanOwner">(-) Rp 0</div>
           </div>
         </div>
 
@@ -580,6 +585,7 @@
           </div>
           <h3 class="text-sm font-bold text-slate-700">Belum ada transaksi hari ini</h3>
           <p class="text-xs text-slate-500 mt-1">Silakan klik "+ Pemasukan" atau "- Kas Kecil" untuk mencatat mutasi baru.</p>
+          <p id="tableEmptyAutoModalHint" class="hidden text-xs font-semibold text-sky-700 bg-sky-50 border border-sky-200 inline-block px-3 py-1.5 rounded-xl mt-3"></p>
         </div>
       </div>
 
@@ -614,13 +620,21 @@
           <!-- Formula Rows A through G -->
           <div class="space-y-2.5 text-xs">
             <div class="flex items-center justify-between py-1.5 px-3 rounded-lg hover:bg-slate-50 transition">
-              <span class="text-slate-600 font-medium">A. Saldo Modal Kas Awal</span>
+              <span class="text-slate-600 font-medium flex items-center flex-wrap gap-1.5">
+                <span>A. Saldo Modal Kas Awal</span>
+                <span id="recapModalAwalBadge" class="hidden px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[10px] font-bold">Auto Saldo Kemarin</span>
+              </span>
               <span id="recapModalAwal" class="font-bold font-mono-num text-slate-800">Rp 0</span>
             </div>
 
             <div class="flex items-center justify-between py-1.5 px-3 rounded-lg hover:bg-slate-50 transition">
               <span class="text-slate-600 font-medium">B. Total Pemasukan Tunai (Masuk Laci)</span>
               <span id="recapPenjualanTunai" class="font-bold font-mono-num text-emerald-700">(+) Rp 0</span>
+            </div>
+
+            <div id="recapPenarikanOwnerRow" class="hidden flex items-center justify-between py-1.5 px-3 rounded-lg bg-amber-50/70 border border-amber-200/80 transition">
+              <span class="text-amber-900 font-semibold">C. Total Penarikan Cash Owner</span>
+              <span id="recapPenarikanOwner" class="font-bold font-mono-num text-amber-700">(-) Rp 0</span>
             </div>
 
             <div class="flex items-center justify-between py-1.5 px-3 rounded-lg hover:bg-slate-50 transition">
@@ -630,7 +644,7 @@
 
             <!-- E. SALDO AKHIR BUKU KAS (HERO SUMMARY) -->
             <div class="flex items-center justify-between py-2 px-3 rounded-xl bg-slate-900 text-white font-bold border border-slate-800">
-              <span class="font-extrabold uppercase tracking-wide">E. SALDO AKHIR BUKU KAS (A + B - D)</span>
+              <span id="recapSaldoAkhirFormulaLabel" class="font-extrabold uppercase tracking-wide">E. SALDO AKHIR BUKU KAS (A + B - D)</span>
               <span id="recapSaldoAkhirBuku" class="text-sm font-black font-mono-num text-emerald-400">Rp 0</span>
             </div>
 
@@ -901,11 +915,11 @@
             </div>
             <div>
               <label class="block font-bold text-slate-700 uppercase mb-1">Modal Awal Default</label>
-              <input type="number" id="bmDefaultModalAwal" value="0" min="0" step="10000" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+              <input type="number" id="bmDefaultModalAwal" value="0" min="0" step="1" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
             </div>
             <div>
               <label class="block font-bold text-slate-700 uppercase mb-1">Limit Kas Kecil</label>
-              <input type="number" id="bmPettyCashLimit" value="250000" min="50000" step="50000" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+              <input type="number" id="bmPettyCashLimit" value="250000" min="1" step="1" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
             </div>
             <div>
               <label class="block font-bold text-slate-700 uppercase mb-1">PIN Supervisor</label>
@@ -1063,13 +1077,25 @@
           </label>
           <input type="date" id="setModalAwalDateInput" onchange="syncModalAwalValueForDate(this.value)" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-xs text-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500">
         </div>
+        <div id="modalAwalAutoInfoBox" class="p-3 rounded-xl bg-sky-50 border border-sky-200 text-[11px] text-sky-900 space-y-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold"><i class="fa-solid fa-clock-rotate-left text-sky-600 mr-1"></i>Saldo Laci Sebelumnya:</span>
+            <span id="modalAwalPrevSaldoText" class="font-black font-mono-num text-sky-800">Rp 0</span>
+          </div>
+          <div id="modalAwalPrevDateHint" class="text-[10px] text-sky-700">
+            Secara otomatis Modal Kas Awal mengikuti Saldo Tunai (Laci) sehari sebelumnya.
+          </div>
+          <button type="button" id="btnResetModalAwalAuto" onclick="handleResetModalAwalToAuto()" class="hidden w-full mt-1 py-1.5 px-2.5 bg-white hover:bg-sky-100 text-sky-800 border border-sky-300 rounded-lg font-bold text-[11px] transition">
+            <i class="fa-solid fa-rotate-left mr-1"></i>Gunakan Otomatis (Saldo Kemarin)
+          </button>
+        </div>
         <div>
           <label class="block font-bold text-slate-700 uppercase mb-1">Nominal Modal Awal (Rp)</label>
           <div class="relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500 text-xs">Rp</span>
-            <input type="number" id="setModalAwalInput" min="0" step="5000" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500">
+            <input type="number" id="setModalAwalInput" min="0" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500">
           </div>
-          <p class="text-[10px] text-slate-400 mt-1">Uang receh pembuka shift di laci kasir (contoh: Rp 500.000).</p>
+          <p class="text-[10px] text-slate-400 mt-1">Default otomatis mengikuti Saldo Tunai (Laci) sebelumnya. Ubah di sini jika perlu penyesuaian manual untuk tanggal ini.</p>
         </div>
         <div class="pt-2">
           <button type="submit" class="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-extrabold rounded-xl shadow transition text-xs">
@@ -1134,7 +1160,7 @@
           <label class="block text-[11px] font-bold text-slate-700 uppercase mb-1">Nominal Pemasukan (Rp)</label>
           <div class="relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500 text-xs">Rp</span>
-            <input type="number" id="quickIncomeAmount" placeholder="0" min="1" step="500" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 text-base font-black font-mono-num focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+            <input type="number" id="quickIncomeAmount" placeholder="0" min="1" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 text-base font-black font-mono-num focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
           </div>
 
           <div class="flex flex-wrap gap-1 mt-2">
@@ -1215,7 +1241,7 @@
           </label>
           <div class="relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500 text-xs">Rp</span>
-            <input type="number" id="setTotalTunaiInput" min="0" step="1000" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
+            <input type="number" id="setTotalTunaiInput" min="0" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500">
           </div>
         </div>
 
@@ -1225,7 +1251,7 @@
           </label>
           <div class="relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500 text-xs">Rp</span>
-            <input type="number" id="setTotalQrisInput" min="0" step="1000" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-500">
+            <input type="number" id="setTotalQrisInput" min="0" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-500">
           </div>
         </div>
 
@@ -1235,7 +1261,7 @@
           </label>
           <div class="relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500 text-xs">Rp</span>
-            <input type="number" id="setTotalTransferInput" min="0" step="1000" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <input type="number" id="setTotalTransferInput" min="0" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
           </div>
         </div>
 
@@ -1309,7 +1335,7 @@
           <label class="block font-bold text-slate-700 uppercase mb-1">Nominal Belanja (Rp)</label>
           <div class="relative">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 font-bold text-slate-500 text-xs">Rp</span>
-            <input type="number" id="txExpAmountInput" placeholder="0" min="1" step="500" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-mono-num font-black text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500">
+            <input type="number" id="txExpAmountInput" placeholder="0" min="1" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl pl-9 pr-3 py-2.5 font-mono-num font-black text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-rose-500">
           </div>
 
           <div class="flex flex-wrap gap-1 mt-2">
@@ -1426,7 +1452,7 @@
         </div>
         <div>
           <label class="block font-bold text-slate-700 uppercase mb-1">Nominal (Rp)</label>
-          <input type="number" id="editTxAmount" min="0" step="500" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none">
+          <input type="number" id="editTxAmount" min="0" step="1" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono-num font-bold text-sm focus:bg-white focus:outline-none">
         </div>
         <div class="pt-2">
           <button type="submit" class="w-full py-3 bg-slate-900 hover:bg-slate-800 text-white font-extrabold rounded-2xl shadow transition text-xs">
@@ -1556,9 +1582,17 @@
             <div class="flex items-center justify-between p-2 rounded-xl bg-slate-50 border border-slate-200">
               <span class="font-bold text-slate-800 w-24">Koin Rp 100</span>
               <div class="flex items-center space-x-2">
-                <input type="number" id="denom_c100" min="0" oninput="calculateDenominationsLive()" class="w-16 bg-white border border-slate-300 rounded-lg px-2 py-1 text-center font-bold text-xs">
+                <input type="number" id="denom_c100" min="0" step="1" oninput="calculateDenominationsLive()" class="w-16 bg-white border border-slate-300 rounded-lg px-2 py-1 text-center font-bold text-xs">
                 <span class="text-slate-400 text-[10px]">kpg =</span>
                 <span id="subtotal_c100" class="font-bold font-mono-num w-24 text-right text-emerald-700">Rp 0</span>
+              </div>
+            </div>
+            <div class="flex items-center justify-between p-2 rounded-xl bg-slate-50 border border-slate-200">
+              <span class="font-bold text-slate-800 w-24">Pecahan Rp 1</span>
+              <div class="flex items-center space-x-2">
+                <input type="number" id="denom_c1" min="0" step="1" oninput="calculateDenominationsLive()" class="w-16 bg-white border border-slate-300 rounded-lg px-2 py-1 text-center font-bold text-xs">
+                <span class="text-slate-400 text-[10px]">rp =</span>
+                <span id="subtotal_c1" class="font-bold font-mono-num w-24 text-right text-emerald-700">Rp 0</span>
               </div>
             </div>
           </div>
@@ -1654,11 +1688,11 @@
           </div>
           <div>
             <label class="block font-bold text-slate-700 uppercase mb-1">Modal Awal Cabang</label>
-            <input type="number" id="setModalAwal" step="10000" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold font-mono focus:bg-white focus:outline-none">
+            <input type="number" id="setModalAwal" min="0" step="1" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold font-mono focus:bg-white focus:outline-none">
           </div>
           <div>
             <label class="block font-bold text-slate-700 uppercase mb-1">Batas Max Kas Kecil</label>
-            <input type="number" id="setPettyLimit" step="50000" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold font-mono focus:bg-white focus:outline-none">
+            <input type="number" id="setPettyLimit" min="1" step="1" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold font-mono focus:bg-white focus:outline-none">
           </div>
         </div>
 
